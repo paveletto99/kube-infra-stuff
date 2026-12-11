@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opencode-lab
+  labels:
+    # Admits pods in this namespace through ate-system's NetworkPolicies to reach api.ate-system:443
+    ate.dev/api-access: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitea
+  namespace: opencode-lab
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orchestrator
+  namespace: opencode-lab
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: telegram-adapter
+  namespace: opencode-lab

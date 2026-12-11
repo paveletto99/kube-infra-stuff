@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+: "${KIND_CLUSTER_NAME:?KIND_CLUSTER_NAME must be set}"
+: "${KIND_KUBECONFIG_DIR:?KIND_KUBECONFIG_DIR must be set}"
+: "${KIND_KUBECONFIG_FILE:?KIND_KUBECONFIG_FILE must be set}"
+: "${KIND_NODE_IMAGE:?KIND_NODE_IMAGE must be set}"
+: "${KIND_REGISTRY_NAME:?KIND_REGISTRY_NAME must be set}"
+: "${KIND_REGISTRY_IMAGE:?KIND_REGISTRY_IMAGE must be set}"
+: "${KIND_REGISTRY_PORT:?KIND_REGISTRY_PORT must be set}"
+: "${KIND_INGRESS_HTTP_PORT:?KIND_INGRESS_HTTP_PORT must be set}"
+: "${KIND_INGRESS_HTTPS_PORT:?KIND_INGRESS_HTTPS_PORT must be set}"
+: "${CILIUM_VERSION:?CILIUM_VERSION must be set}"
+: "${CRI_ENGINE:?CRI_ENGINE must be set to docker or podman}"
+INSTALL_ARGOCD="${INSTALL_ARGOCD:-true}"
+if [[ "${INSTALL_ARGOCD}" == "true" ]]; then
+  : "${ARGOCD_VERSION:?ARGOCD_VERSION must be set when INSTALL_ARGOCD=true}"
+fi
+
+readonly KIND_NETWORK_NAME=kind
+readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly ARGOCD_INSTALL_MANIFEST="https://raw.githubusercontent.com/argoproj/argo-cd/${ARGOCD_VERSION:-}/manifests/install.yaml"
+readonly CILIUM_VALUES_FILE="${SCRIPT_DIR}/cilium-values.yaml"
+readonly CILIUM_GATEWAY_FILE="${SCRIPT_DIR}/cilium-gateway.yaml"
+readonly GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-v1.6.1}"
+readonly GATEWAY_API_INSTALL_MANIFEST="https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml"
+
+fail() {
+  printf 'kind bootstrap: %s\n' "$*" >&2
+  exit 1
+}
+
+for command_name in kind kubectl helm "${CRI_ENGINE}"; do
+  command -v "${command_name}" >/dev/null 2>&1 || fail "required command not found: ${command_name}"
+done
+
+[[ -f "${CILIUM_VALUES_FILE}" ]] || fail "Cilium values file not found: ${CILIUM_VALUES_FILE}"
+[[ -f "${CILIUM_GATEWAY_FILE}" ]] || fail "Cilium gateway manifest not found: ${CILIUM_GATEWAY_FILE}"
+
+mkdir -p "${KIND_KUBECONFIG_DIR}"
+
+has_kvm=0
+if [[ -e /dev/kvm ]] && "${CRI_ENGINE}" run --rm --device /dev/kvm alpine:3.21 true >/dev/null 2>&1; then
+  has_kvm=1
+  printf '/dev/kvm available; enabling microVM device passthrough on kind node.\n'
+fi
+
+printf 'Ensuring kind cluster %s exists...\n' "${KIND_CLUSTER_NAME}"
+clusters="$(kind get clusters)"
+if ! grep -Fxq -- "${KIND_CLUSTER_NAME}" <<< "${clusters}"; then
+  tmp_kind_config="$(mktemp)"
+  trap 'rm -f "${tmp_kind_config}"' EXIT
+  # Kubelet must manage node IP changes; cloud-provider-kind serves LoadBalancers.
+  # Enable PodCertificateRequest/ClusterTrustBundle (required by Agent Substrate on K8s 1.36).
+  cat <<EOF > "${tmp_kind_config}"
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+featureGates:
+  ClusterTrustBundle: true
+  ClusterTrustBundleProjection: true
+  PodCertificateRequest: true
+runtimeConfig:
+  "certificates.k8s.io/v1beta1": "true"
+networking:
+  disableDefaultCNI: true
+kubeadmConfigPatches:
+- |
+  kind: KubeletConfiguration
+  serializeImagePulls: false
+  maxParallelImagePulls: 4
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".registry]
+    config_path = "/etc/containerd/certs.d"
+nodes:
+- role: control-plane
+  extraPortMappings:
+  - containerPort: ${KIND_INGRESS_HTTP_PORT}
+    hostPort: ${KIND_INGRESS_HTTP_PORT}
+    listenAddress: 127.0.0.1
+    protocol: TCP
+  - containerPort: ${KIND_INGRESS_HTTPS_PORT}
+    hostPort: ${KIND_INGRESS_HTTPS_PORT}
+    listenAddress: 127.0.0.1
+    protocol: TCP
+EOF
+  if [[ "${has_kvm}" -eq 1 ]]; then
+    cat <<'KVM_EOF' >> "${tmp_kind_config}"
+  extraMounts:
+  - hostPath: /dev/kvm
+    containerPath: /dev/kvm
+KVM_EOF
+  fi
+  kind create cluster \
+    --kubeconfig "${KIND_KUBECONFIG_FILE}" \
+    --image="${KIND_NODE_IMAGE}" \
+    --name="${KIND_CLUSTER_NAME}" \
+    --wait=2m \
+    --config="${tmp_kind_config}"
+  rm -f "${tmp_kind_config}"
+  trap - EXIT
+else
+  printf 'Kind cluster %s already exists; continuing bootstrap.\n' "${KIND_CLUSTER_NAME}"
+fi
+
+kind export kubeconfig \
+  --name "${KIND_CLUSTER_NAME}" \
+  --kubeconfig "${KIND_KUBECONFIG_FILE}"
+export KUBECONFIG="${KIND_KUBECONFIG_FILE}"
+
+# Required by Agent Substrate for gVisor loopback pod-to-pod networking (and KVM when present).
+for node in $(kind get nodes --name "${KIND_CLUSTER_NAME}"); do
+  "${CRI_ENGINE}" exec "${node}" sysctl -w net.ipv4.conf.all.proxy_arp=1 >/dev/null
+  "${CRI_ENGINE}" exec "${node}" sysctl -e -w net.ipv6.conf.all.proxy_ndp=1 >/dev/null
+  if [[ "${has_kvm}" -eq 1 ]]; then
+    "${CRI_ENGINE}" exec "${node}" chmod 666 /dev/kvm 2>/dev/null || true
+  fi
+done
+
+"${CRI_ENGINE}" network inspect "${KIND_NETWORK_NAME}" >/dev/null 2>&1 \
+  || fail "container network ${KIND_NETWORK_NAME} was not created by kind"
+
+registry_running="$(
+  "${CRI_ENGINE}" container inspect \
+    --format '{{.State.Running}}' "${KIND_REGISTRY_NAME}" 2>/dev/null || true
+)"
+if [[ "${registry_running}" != true ]]; then
+  "${CRI_ENGINE}" container rm --force "${KIND_REGISTRY_NAME}" >/dev/null 2>&1 || true
+  "${CRI_ENGINE}" run --detach \
+    --restart=always \
+    --publish "127.0.0.1:${KIND_REGISTRY_PORT}:5000" \
+    --name "${KIND_REGISTRY_NAME}" \
+    "${KIND_REGISTRY_IMAGE}"
+fi
+
+registry_networks="$(
+  "${CRI_ENGINE}" container inspect \
+    --format '{{json .NetworkSettings.Networks}}' "${KIND_REGISTRY_NAME}"
+)"
+if [[ "${registry_networks}" != *"\"${KIND_NETWORK_NAME}\""* ]]; then
+  if ! "${CRI_ENGINE}" network connect "${KIND_NETWORK_NAME}" "${KIND_REGISTRY_NAME}"; then
+    registry_networks="$(
+      "${CRI_ENGINE}" container inspect \
+        --format '{{json .NetworkSettings.Networks}}' "${KIND_REGISTRY_NAME}"
+    )"
+    [[ "${registry_networks}" == *"\"${KIND_NETWORK_NAME}\""* ]] \
+      || fail "could not connect ${KIND_REGISTRY_NAME} to ${KIND_NETWORK_NAME}"
+  fi
+fi
+
+registry_config_dir="/etc/containerd/certs.d/localhost:${KIND_REGISTRY_PORT}"
+for node in $(kind get nodes --name "${KIND_CLUSTER_NAME}"); do
+  "${CRI_ENGINE}" exec "${node}" mkdir -p "${registry_config_dir}"
+  printf '[host."http://%s:5000"]\n' "${KIND_REGISTRY_NAME}" \
+    | "${CRI_ENGINE}" exec -i "${node}" cp /dev/stdin "${registry_config_dir}/hosts.toml"
+done
+
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: local-registry-hosting
+  namespace: kube-public
+data:
+  localRegistryHosting.v1: |
+    host: "localhost:${KIND_REGISTRY_PORT}"
+    help: "https://kind.sigs.k8s.io/docs/user/local-registry/"
+EOF
+
+printf 'Installing or upgrading Gateway API CRDs...\n'
+kubectl apply --server-side --force-conflicts -f "${GATEWAY_API_INSTALL_MANIFEST}"
+
+# Cilium's kube-proxy replacement requires kube-proxy to not be running; kind
+# still deploys it by default even with disableDefaultCNI, so remove it here.
+printf 'Removing kube-proxy (replaced by Cilium)...\n'
+kubectl -n kube-system delete daemonset kube-proxy --ignore-not-found
+
+printf 'Installing or upgrading Cilium...\n'
+helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
+helm repo update cilium >/dev/null
+helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
+  --namespace kube-system \
+  --values "${CILIUM_VALUES_FILE}" \
+  --set "k8sServiceHost=${KIND_CLUSTER_NAME}-control-plane" \
+  --set "k8sServicePort=6443"
+
+printf 'Waiting for Cilium to become ready...\n'
+kubectl rollout status daemonset/cilium -n kube-system --timeout=5m
+kubectl rollout status deployment/cilium-operator -n kube-system --timeout=5m
+
+printf 'Applying Cilium GatewayClass/Gateway...\n'
+kubectl apply -f "${CILIUM_GATEWAY_FILE}"
+
+if [[ "${INSTALL_ARGOCD}" == "true" ]]; then
+  printf 'Installing or upgrading Argo CD...\n'
+  kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argocd
+EOF
+  kubectl apply --server-side --force-conflicts --field-manager=kind-bootstrap -n argocd \
+    -f "${ARGOCD_INSTALL_MANIFEST}"
+else
+  printf 'Skipping Argo CD installation (INSTALL_ARGOCD=%s).\n' "${INSTALL_ARGOCD}"
+fi
+
+printf 'Kind cluster %s is ready.\n' "${KIND_CLUSTER_NAME}"

@@ -1,0 +1,9 @@
+# Local secrets & OpenCode credentials (never commit)
+opencode.jsonc
+*.secret.yaml
+.env.local
+
+# Local caches, upstream checkouts, kubeconfigs, and build artifacts
+.cache/
+bin/
+*.kubeconfig

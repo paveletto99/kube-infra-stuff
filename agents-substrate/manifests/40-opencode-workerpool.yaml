@@ -1,0 +1,21 @@
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: opencode-coders
+  namespace: opencode-lab
+  labels:
+    workload: opencode-coder
+spec:
+  # Sized for the initial two-coder milestone; scale up as needed in Phase 6.
+  replicas: 2
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1
+  sandboxClasses:
+    - name: gvisor
+  template:
+    resources:
+      limits:
+        cpu: "2"
+        memory: 2Gi
+      requests:
+        cpu: 250m
+        memory: 1Gi

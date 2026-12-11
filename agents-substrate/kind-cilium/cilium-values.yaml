@@ -1,0 +1,31 @@
+kubeProxyReplacement: true
+
+# Gateway API host-network mode keeps the existing kind extraPortMappings
+# (KIND_INGRESS_HTTP_PORT/KIND_INGRESS_HTTPS_PORT) working unchanged for the
+# HTTPRoutes under kubernetes/applications/*; no separate hostPort indirection
+# needed since Envoy binds the listener port directly.
+gatewayAPI:
+  enabled: true
+  hostNetwork:
+    enabled: true
+
+# Standard k8s Ingress resources (currently just observability) use a SEPARATE
+# host-network port (4443, already mapped by kind but otherwise unused since
+# Gateway API only has an HTTP listener on 8080): empirically, Cilium's
+# Ingress and Gateway API host-network listeners do NOT reliably share the
+# same port - only one wins the bind. A cloud-provider-kind LoadBalancer was
+# also tried but its proxy container wasn't reachable from the host in this
+# environment.
+# Standard k8s Ingress resources (currently just observability) use Cilium's
+# documented default (dedicated LoadBalancer Service via cloud-provider-kind).
+# Host-network mode was tried but Cilium's Ingress and Gateway API host-network
+# listeners did NOT reliably share a port in this environment, and neither the
+# resulting LoadBalancer IP nor its cloud-provider-kind proxy container's host
+# port were reachable from the Windows/WSL host in testing - needs follow-up
+# investigation (likely a WSL2/Docker networking nuance, not a Cilium config
+# issue, since the K8s side reconciles and gets a real external IP correctly).
+ingressController:
+  enabled: true
+
+operator:
+  replicas: 1

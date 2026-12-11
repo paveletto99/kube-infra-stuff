@@ -1,0 +1,50 @@
+metadata:
+  atespace: opencode-lab
+  name: opencode-coder
+workerSelector:
+  matchLabels:
+    workload: opencode-coder
+containers:
+- name: opencode
+  image: ${OPENCODE_ACTOR_IMAGE}
+  command:
+  - /usr/local/bin/opencode-actor-entrypoint.sh
+  env:
+  - name: OPENCODE_SERVER_PASSWORD
+    value: lab-local
+  - name: OPENCODE_CONFIG
+    value: /etc/opencode/opencode.jsonc
+  - name: HOME
+    value: /workspace/home
+  - name: XDG_DATA_HOME
+    value: /workspace/xdg-data
+  - name: XDG_STATE_HOME
+    value: /workspace/xdg-state
+  - name: XDG_CACHE_HOME
+    value: /workspace/xdg-cache
+  wakeupProbe:
+    httpGet:
+      path: /
+      port: 4096
+  volumeMounts:
+  - name: system-info
+    mountPath: /run/ate
+  - name: workspace
+    mountPath: /workspace
+volumes:
+- name: system-info
+  systemInfo:
+    dataSources:
+    - trustBundle:
+        names:
+        - egress-mitm.ate.dev
+        - system-roots.ate.dev
+        path: egress-trust-bundle/trust-bundle.pem
+- name: workspace
+  durableDir: {}
+resources:
+  limits:
+    cpuMillicores: 2000
+    memoryBytes: 1073741824 # 1Gi
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY

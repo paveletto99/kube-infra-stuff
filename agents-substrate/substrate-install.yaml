@@ -1,0 +1,23 @@
+apiVersion: install.ate.dev/v1alpha1
+kind: SubstrateInstall
+
+namespace: ate-system
+context: kind-opencode-lab
+clusterSize: size0
+rolloutTimeout: 5m0s
+sandboxClasses: gvisor
+
+kindCluster:
+  enabled: true
+
+images:
+  repo: ghcr.io/agent-substrate/substrate
+  tag: v1.0.1
+
+atenet:
+  dataplane: envoy
+  egress:
+    credentialProvider: '{"name":"k8s.io"}'
+
+ingressAllowedSPIFFEIDs: >-
+  spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/opencode-lab/sa/orchestrator

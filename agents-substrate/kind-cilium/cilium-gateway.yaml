@@ -1,0 +1,25 @@
+# Cilium doesn't auto-create these the way Traefik's chart did (gateway.enabled);
+# applied directly by kind-create-cluster-with-registry after Cilium is Ready.
+# Keeping the same name/namespace as the old Traefik-backed Gateway means the
+# 5 HTTPRoute manifests under kubernetes/applications/* need no changes.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: cilium
+spec:
+  controllerName: io.cilium/gateway-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: main-gateway
+  namespace: kube-system
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: web
+      port: 8080
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: All

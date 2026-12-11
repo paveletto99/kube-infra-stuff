@@ -45,8 +45,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -158,8 +158,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "irate(process_cpu_time_seconds_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -184,8 +184,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -270,8 +270,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_memory_usage_bytes{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -285,8 +285,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "description": "",
       "fieldConfig": {
@@ -348,8 +348,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_threads{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -376,8 +376,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -466,8 +466,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_runtime_dotnet_gc_committed_memory_size_bytes{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -478,8 +478,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_runtime_dotnet_gc_objects_size_bytes{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -489,8 +489,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "exemplar": false,
@@ -507,8 +507,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -661,8 +661,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_runtime_dotnet_gc_heap_size_bytes{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -687,8 +687,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -841,8 +841,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_runtime_dotnet_gc_heap_fragmentation_size_bytes{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -867,8 +867,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "description": "",
       "fieldConfig": {
@@ -1004,8 +1004,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "exemplar": false,
@@ -1034,8 +1034,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "description": "",
       "fieldConfig": {
@@ -1116,8 +1116,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "increase(process_runtime_dotnet_exceptions_count_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -1131,8 +1131,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "description": "",
       "fieldConfig": {
@@ -1183,8 +1183,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_runtime_dotnet_thread_pool_threads_count{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -1198,8 +1198,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "description": "",
       "fieldConfig": {
@@ -1250,8 +1250,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "max_over_time(process_runtime_dotnet_thread_pool_queue_length{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
@@ -1278,8 +1278,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -1360,8 +1360,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.50, sum(rate(http_server_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\"}[$__rate_interval])) by (le))",
@@ -1371,8 +1371,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.75, sum(rate(http_server_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\"}[$__rate_interval])) by (le))",
@@ -1383,8 +1383,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.90, sum(rate(http_server_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\"}[$__rate_interval])) by (le))",
@@ -1395,8 +1395,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.95, sum(rate(http_server_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\"}[$__rate_interval])) by (le))",
@@ -1407,8 +1407,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.98, sum(rate(http_server_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\"}[$__rate_interval])) by (le))",
@@ -1419,8 +1419,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.99, sum(rate(http_server_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\"}[$__rate_interval])) by (le))",
@@ -1431,8 +1431,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.999, sum(rate(http_server_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\"}[$__rate_interval])) by (le))",
@@ -1447,8 +1447,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -1574,8 +1574,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "sum(rate(http_server_duration_milliseconds_count{job=\"$job\", instance=\"$instance\", http_status_code!~\"2..\"}[$__rate_interval]) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{job=\"$job\", instance=\"$instance\"}[$__rate_interval]))",
@@ -1585,8 +1585,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "sum(rate(http_server_duration_milliseconds_count{job=\"$job\", instance=\"$instance\", http_status_code=~\"4..\"}[$__rate_interval]) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{job=\"$job\", instance=\"$instance\"}[$__rate_interval]))",
@@ -1597,8 +1597,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "sum(rate(http_server_duration_milliseconds_count{job=\"$job\", instance=\"$instance\", http_status_code=~\"5..\"}[$__rate_interval]) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{job=\"$job\", instance=\"$instance\"}[$__rate_interval]))",
@@ -1628,8 +1628,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -1708,8 +1708,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.50, sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval])) by (le))",
@@ -1719,8 +1719,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.75, sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval])) by (le))",
@@ -1731,8 +1731,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.90, sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval])) by (le))",
@@ -1743,8 +1743,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.95, sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval])) by (le))",
@@ -1755,8 +1755,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.98, sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval])) by (le))",
@@ -1767,8 +1767,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.99, sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval])) by (le))",
@@ -1779,8 +1779,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.999, sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval])) by (le))",
@@ -1795,8 +1795,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
+        "type": "victoriametrics-metrics-datasource",
+        "uid": "victoriametrics"
       },
       "fieldConfig": {
         "defaults": {
@@ -1920,8 +1920,8 @@
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\", http_status_code!~\"2..\"}[$__rate_interval]) or vector(0)) / sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval]))",
@@ -1931,8 +1931,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\", http_status_code=~\"4..\"}[$__rate_interval]) or vector(0)) / sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval]))",
@@ -1943,8 +1943,8 @@
         },
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+            "type": "victoriametrics-metrics-datasource",
+            "uid": "victoriametrics"
           },
           "editorMode": "code",
           "expr": "sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\", http_status_code=~\"5..\"}[$__rate_interval]) or vector(0)) / sum(rate(http_client_duration_milliseconds_bucket{job=\"$job\", instance=\"$instance\", net_peer_name=\"$http_client_peer_name\"}[$__rate_interval]))",
@@ -1979,8 +1979,8 @@
           "value": ""
         },
         "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
+          "type": "victoriametrics-metrics-datasource",
+          "uid": "victoriametrics"
         },
         "definition": "label_values(process_runtime_dotnet_gc_collections_count_total,job)",
         "hide": 0,
@@ -1991,7 +1991,7 @@
         "options": [],
         "query": {
           "query": "label_values(process_runtime_dotnet_gc_collections_count_total,job)",
-          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+          "refId": "VariableQueryEditor-VariableQuery"
         },
         "refresh": 2,
         "regex": "",
@@ -2006,8 +2006,8 @@
           "value": "srvcmps:8000"
         },
         "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
+          "type": "victoriametrics-metrics-datasource",
+          "uid": "victoriametrics"
         },
         "definition": "label_values(process_runtime_dotnet_gc_collections_count_total{job=~\"$job\"},instance)",
         "hide": 0,
@@ -2018,7 +2018,7 @@
         "options": [],
         "query": {
           "query": "label_values(process_runtime_dotnet_gc_collections_count_total{job=~\"$job\"},instance)",
-          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+          "refId": "VariableQueryEditor-VariableQuery"
         },
         "refresh": 2,
         "regex": "",
@@ -2033,8 +2033,8 @@
           "value": "$__all"
         },
         "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
+          "type": "victoriametrics-metrics-datasource",
+          "uid": "victoriametrics"
         },
         "definition": "label_values(http_client_duration_milliseconds_bucket{job=~\"$job\", instance=~\"$instance\"},net_peer_name)",
         "hide": 2,
@@ -2045,7 +2045,7 @@
         "options": [],
         "query": {
           "query": "label_values(http_client_duration_milliseconds_bucket{job=~\"$job\", instance=~\"$instance\"},net_peer_name)",
-          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+          "refId": "VariableQueryEditor-VariableQuery"
         },
         "refresh": 2,
         "regex": "",
