@@ -1,0 +1,64 @@
+# Stable identities for the OpenCode team lab.
+# Each assignment binds a stable bot_id to a fresh task_id, Substrate actor,
+# checkout directory, OpenCode session, and Git branch (when target_repo is set).
+bots:
+  - id: coder-01
+    profile: coder
+    git_name: coder-01
+    git_email: coder-01@opencode.lab
+    requires_repo: true
+  - id: coder-02
+    profile: coder
+    git_name: coder-02
+    git_email: coder-02@opencode.lab
+    requires_repo: true
+  - id: coder-03
+    profile: coder
+    git_name: coder-03
+    git_email: coder-03@opencode.lab
+    requires_repo: true
+  - id: coder-04
+    profile: coder
+    git_name: coder-04
+    git_email: coder-04@opencode.lab
+    requires_repo: true
+  - id: coder-05
+    profile: coder
+    git_name: coder-05
+    git_email: coder-05@opencode.lab
+    requires_repo: true
+  - id: coder-06
+    profile: coder
+    git_name: coder-06
+    git_email: coder-06@opencode.lab
+    requires_repo: true
+  - id: coder-07
+    profile: coder
+    git_name: coder-07
+    git_email: coder-07@opencode.lab
+    requires_repo: true
+  - id: coder-08
+    profile: coder
+    git_name: coder-08
+    git_email: coder-08@opencode.lab
+    requires_repo: true
+  - id: coder-09
+    profile: coder
+    git_name: coder-09
+    git_email: coder-09@opencode.lab
+    requires_repo: true
+  - id: coder-10
+    profile: coder
+    git_name: coder-10
+    git_email: coder-10@opencode.lab
+    requires_repo: true
+  - id: reviewer
+    profile: reviewer
+    git_name: reviewer-bot
+    git_email: reviewer-bot@opencode.lab
+    requires_repo: true
+  - id: advisor
+    profile: advisor
+    git_name: advisor
+    git_email: advisor@opencode.lab
+    requires_repo: false

@@ -24,8 +24,8 @@ containers:
     value: /workspace/xdg-cache
   wakeupProbe:
     httpGet:
-      path: /
-      port: 4096
+      path: /healthz
+      port: 4097
   volumeMounts:
   - name: system-info
     mountPath: /run/ate

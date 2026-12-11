@@ -1,0 +1,38 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "model-router/model-router",
+  "instructions": [
+    "/workspace/profile/AGENTS.md"
+  ],
+  "skills": {
+    "paths": [
+      "/workspace/profile/skills"
+    ]
+  },
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "list", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "shell", "resource": "*", "effect": "allow" },
+    { "action": "todowrite", "resource": "*", "effect": "allow" },
+    { "action": "question", "resource": "*", "effect": "allow" }
+  ],
+  "providers": {
+    "model-router": {
+      "name": "AZURE",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://opanai-dev.openai.azure.com/openai/v1/",
+        "apiKey": "substrate-egress-injected"
+      },
+      "models": {
+        "model-router": {
+          "name": "ROUTER"
+        }
+      }
+    }
+  }
+}

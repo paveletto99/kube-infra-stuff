@@ -2,7 +2,7 @@
 
 **Demo goal.** From Debian on WSL2, supervise ten named OpenCode coders working against one Gitea repository. Send a follow-up to an individual bot from a dashboard or Telegram. One independent reviewer posts a first pass on each PR. The operator works through the reviewed changes in Gitea and makes the merge decisions.
 
-**Status.** Phase 1 complete and verified on `opencode-lab` (see [docs/environment.md](./docs/environment.md)); Phases 2–6 describe upcoming work. The first milestone uses two concurrent coders. The full demo gives ten coders one task each and produces ten PRs. Record peak concurrency separately from total tasks completed.
+**Status.** Phases 1–3 complete and verified on `opencode-lab` (see [docs/environment.md](./docs/environment.md)); Phases 4–6 describe upcoming work. The first milestone uses two concurrent coders. The full demo gives ten coders one task each and produces ten PRs. Record peak concurrency separately from total tasks completed.
 
 ## 1. Establish the local environment
 
@@ -16,24 +16,24 @@
 
 ## 2. Prepare the repos, actors and task identities
 
-- [ ] Create a local Gitea application repo with ten independently testable changes. Examples include retry limits, timeout conversion, pagination boundaries and HTTP status handling. Give each task a happy-path and a boundary example.
-- [ ] Reserve one change with an intentionally faulty boundary condition for a controlled review exercise. Verify that the independent acceptance check exposes it.
-- [ ] Create a versioned bot-profiles repo with coder, reviewer and optional chat-advisor profiles. Give each profile its own AGENTS.md, skills and tool permissions. Record the profile commit on each assignment.
-- [ ] Give coder-01 through coder-10 stable identities. Give each assignment a separate task ID, actor, checkout, OpenCode session and branch. Record the target repo and base commit. A follow-up reuses the task; a new assignment gets a new task.
-- [ ] Make the target repo optional. Test a chat-only advisor in an empty workspace with its profile loaded; keep chat history and allow the operator to turn an agreed design into a separate coding assignment.
+- [x] Create a local Gitea application repo with ten independently testable changes. Examples include retry limits, timeout conversion, pagination boundaries and HTTP status handling. Give each task a happy-path and a boundary example. *(Created `opencode-lab/orders-api` at `main=564be7e9` from [repos/orders-api/](./repos/orders-api) with `T-001`..`T-010` specs in [TASKS.md](./repos/orders-api/TASKS.md).)*
+- [x] Reserve one change with an intentionally faulty boundary condition for a controlled review exercise. Verify that the independent acceptance check exposes it. *(Reserved `T-003` `orders_api/pagination.py`; verified via [verify-faulty-boundary.sh](./scripts/verify-faulty-boundary.sh) that happy-path passes while [test_acceptance.py](./repos/orders-api/acceptance/test_acceptance.py) catches the exact-multiple `has_next` off-by-one.)*
+- [x] Create a versioned bot-profiles repo with coder, reviewer and optional chat-advisor profiles. Give each profile its own AGENTS.md, skills and tool permissions. Record the profile commit on each assignment. *(Created `opencode-lab/bot-profiles` at `main=3a00d056` from [repos/bot-profiles/](./repos/bot-profiles) with `coder`, `reviewer`, `advisor` profiles and `profile_commit` recorded on every assignment.)*
+- [x] Give coder-01 through coder-10 stable identities. Give each assignment a separate task ID, actor, checkout, OpenCode session and branch. Record the target repo and base commit. A follow-up reuses the task; a new assignment gets a new task. *(Defined in [bots.yaml](./repos/bot-profiles/registry/bots.yaml) and enforced by [assignments.py](./lab_control/assignments.py) + [test_assignments.py](./lab_control/test_assignments.py).)*
+- [x] Make the target repo optional. Test a chat-only advisor in an empty workspace with its profile loaded; keep chat history and allow the operator to turn an agreed design into a separate coding assignment. *(Verified `task-t-003-advisor` retained history across sync suspend/resume with 0 branches/PRs and promoted to `T-004`.)*
 
-**Checkpoint:** two coders starting from the same commit can edit and push separate branches; the advisor can chat without creating a PR.
+**Checkpoint:** two coders starting from the same commit can edit and push separate branches; the advisor can chat without creating a PR. *(Verified via [verify-phase2-checkpoint.py](./scripts/verify-phase2-checkpoint.py): `coder-01` pushed `task/t-001/coder-01` (`1842ba6b`) and `coder-02` pushed `task/t-002/coder-02` (`8ed1b921`), both from `564be7e9` and passing independent acceptance; `advisor` chatted across suspend/resume with 0 branches/PRs.)*
 
 ## 3. Build the orchestrator and the two-bot dashboard
 
-- [ ] Give one orchestrator ownership of assignments, queued commands and task state. For a single local replica, use SQLite on a persistent volume. Store bot/task/session mappings, profile and commit IDs, branch/PR references, command IDs and review revisions.
-- [ ] Define a shared command interface for listing bots, creating a task, querying status, sending a follow-up and interrupting an active turn. Return a stable command ID as soon as the command is durably queued; track delivery and completion separately.
-- [ ] Run OpenCode in server mode inside each actor. Route a command through Substrate to its recorded session. Keep FIFO order per task. A busy bot can queue a follow-up; interrupt-and-send is an explicit operator action.
-- [ ] Treat a transport timeout after sending a command as an uncertain result. Reconcile it against session history before retrying; surface unresolved delivery to the operator.
-- [ ] Build a small dashboard with a bot list, a selected chat, branch/PR link and last test result. Surface “Needs input” and “Ready for review.” Recover conversation history on reconnect.
-- [ ] Submit an instruction to bot A while bot B is editing. Verify that only A receives it. Restart the coordinator mid-run and recover the same task, branch and session.
+- [x] Give one orchestrator ownership of assignments, queued commands and task state. For a single local replica, use SQLite on a persistent volume. Store bot/task/session mappings, profile and commit IDs, branch/PR references, command IDs and review revisions. *(Implemented in [orchestrator/store.py](./orchestrator/store.py) on `/data/orchestrator.db` PVC `orchestrator-data`.)*
+- [x] Define a shared command interface for listing bots, creating a task, querying status, sending a follow-up and interrupting an active turn. Return a stable command ID as soon as the command is durably queued; track delivery and completion separately. *(Implemented in [orchestrator/app.py](./orchestrator/app.py): `/api/bots`, `/api/tasks`, `/api/tasks/{id}`, `/api/tasks/{id}/commands`, `/api/tasks/{id}/interrupt`, `/api/commands/{id}` returning `CMD-xxxx` immediately with separate `delivery_state` & `completion_state`.)*
+- [x] Run OpenCode in server mode inside each actor. Route a command through Substrate to its recorded session. Keep FIFO order per task. A busy bot can queue a follow-up; interrupt-and-send is an explicit operator action. *(In-cluster mTLS `CONNECT` router client in [orchestrator/substrate_client.py](./orchestrator/substrate_client.py) + per-task FIFO worker & explicit `interrupt_and_send` in [orchestrator/worker.py](./orchestrator/worker.py).)*
+- [x] Treat a transport timeout after sending a command as an uncertain result. Reconcile it against session history before retrying; surface unresolved delivery to the operator. *(Implemented in `TaskCoordinator._reconcile_uncertain_command` and verified in [test_orchestrator.py](./orchestrator/tests/test_orchestrator.py).)*
+- [x] Build a small dashboard with a bot list, a selected chat, branch/PR link and last test result. Surface “Needs input” and “Ready for review.” Recover conversation history on reconnect. *(Implemented in [orchestrator/static/index.html](./orchestrator/static/index.html); served at `http://localhost:18080` via [port-forward.sh](./scripts/port-forward.sh).)*
+- [x] Submit an instruction to bot A while bot B is editing. Verify that only A receives it. Restart the coordinator mid-run and recover the same task, branch and session. *(Verified live via [verify-phase3-checkpoint.py](./scripts/verify-phase3-checkpoint.py): `STEER_A_ONLY` delivered only to `coder-04` (`T-001`) while `coder-05` (`T-002`) edited; mid-run `rollout restart` (`boot_count` `3 -> 4`) recovered identical tasks, branches, and OpenCode sessions.)*
 
-**Checkpoint:** the two-bot workflow survives an operator disconnect and supports steering a running task.
+**Checkpoint:** the two-bot workflow survives an operator disconnect and supports steering a running task. *(Verified end-to-end.)*
 
 ## 4. Make Gitea the review inbox
 

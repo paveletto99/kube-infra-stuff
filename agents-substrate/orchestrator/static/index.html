@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenCode Lab — Orchestrator Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #0b1220;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text);
+      display: grid; grid-template-rows: auto 1fr; height: 100vh;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    header h1 { font-size: 1rem; margin: 0; }
+    .hdr-meta { display: flex; gap: 1rem; align-items: center; font-size: 0.82rem; color: var(--muted); }
+    .hdr-meta a { color: var(--accent); text-decoration: none; }
+    main { display: grid; grid-template-columns: 320px 1fr; overflow: hidden; }
+    aside {
+      border-right: 1px solid var(--border); background: var(--panel-2);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .aside-hdr {
+      padding: 0.75rem 1rem; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .bot-list { overflow-y: auto; flex: 1; padding: 0.5rem; }
+    .bot-card {
+      border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem 0.75rem;
+      margin-bottom: 0.5rem; cursor: pointer; background: var(--panel);
+    }
+    .bot-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .bot-row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+    .bot-name { font-weight: 600; font-size: 0.9rem; }
+    .bot-sub { font-size: 0.78rem; color: var(--muted); margin-top: 0.25rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pill {
+      display: inline-block; padding: 0.12rem 0.45rem; border-radius: 999px;
+      font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em;
+    }
+    .pill-needs_input { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
+    .pill-ready_for_review { background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid #22c55e; }
+    .pill-unresolved_delivery { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
+    .pill-running, .pill-bootstrapping, .pill-queued { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+    .pill-idle { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+    .pill-failed, .pill-unresolved { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+    .pill-passed { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+    section.workspace { display: grid; grid-template-rows: auto 1fr auto auto; overflow: hidden; }
+    .task-meta {
+      padding: 0.85rem 1.25rem; border-bottom: 1px solid var(--border);
+      background: var(--panel); display: flex; flex-wrap: wrap; gap: 1rem; align-items: center;
+      font-size: 0.84rem;
+    }
+    .task-meta a { color: var(--accent); }
+    .chat-box { overflow-y: auto; padding: 1rem 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; }
+    .msg { max-width: 85%; padding: 0.7rem 0.9rem; border-radius: 8px; white-space: pre-wrap; font-size: 0.88rem; line-height: 1.45; }
+    .msg.user { align-self: flex-end; background: #1d4ed8; color: #f8fafc; }
+    .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); }
+    .msg-role { font-size: 0.7rem; color: var(--muted); margin-bottom: 0.25rem; text-transform: uppercase; }
+    .cmd-strip {
+      border-top: 1px solid var(--border); background: var(--panel-2);
+      padding: 0.5rem 1.25rem; max-height: 135px; overflow-y: auto; font-size: 0.78rem;
+    }
+    .cmd-row { display: flex; gap: 0.75rem; align-items: center; padding: 0.2rem 0; border-bottom: 1px solid rgba(51,65,85,0.4); }
+    .composer {
+      border-top: 1px solid var(--border); padding: 0.75rem 1.25rem;
+      background: var(--panel); display: flex; flex-direction: column; gap: 0.5rem;
+    }
+    textarea, input, select {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 0.5rem; font-family: inherit; font-size: 0.88rem;
+    }
+    .btn-row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+    button {
+      border: 1px solid var(--border); border-radius: 6px; padding: 0.45rem 0.8rem;
+      font-size: 0.82rem; font-weight: 600; cursor: pointer; background: var(--panel-2); color: var(--text);
+    }
+    button.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+    button.warn { background: #b45309; border-color: #d97706; color: #fff; }
+    button.danger { background: #991b1b; border-color: #dc2626; color: #fff; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 1.25rem; width: 460px; max-width: 92vw; display: flex; flex-direction: column; gap: 0.75rem;
+    }
+    code { background: rgba(15,23,42,0.7); padding: 0.1rem 0.3rem; border-radius: 4px; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>OpenCode Team Lab — Orchestrator Dashboard</h1>
+    <div class="hdr-meta">
+      <span id="health-pill">connecting…</span>
+      <a id="gitea-link" href="http://localhost:13000" target="_blank" rel="noreferrer">Open Gitea</a>
+    </div>
+  </header>
+
+  <main>
+    <aside>
+      <div class="aside-hdr">
+        <strong>Bots & Tasks</strong>
+        <button class="primary" onclick="openNewTaskModal()">+ New Task</button>
+      </div>
+      <div id="bot-list" class="bot-list"></div>
+    </aside>
+
+    <section class="workspace">
+      <div id="task-meta" class="task-meta">
+        <span style="color: var(--muted)">Select a bot/task on the left or create a new assignment.</span>
+      </div>
+      <div id="chat-box" class="chat-box"></div>
+      <div id="cmd-strip" class="cmd-strip"></div>
+      <div class="composer">
+        <textarea id="prompt-input" rows="2" placeholder="Send a follow-up instruction to the selected task…"></textarea>
+        <div class="btn-row">
+          <button class="primary" onclick="sendFollowup('queue')">Queue Follow-up (FIFO)</button>
+          <button class="warn" onclick="sendFollowup('interrupt_and_send')">Interrupt &amp; Send</button>
+          <button class="danger" onclick="interruptActive()">Stop Active Turn</button>
+          <span id="action-status" style="font-size:0.8rem;color:var(--muted)"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="new-task-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3 style="margin:0">Create Task Assignment</h3>
+      <label>Bot
+        <select id="nt-bot" style="width:100%;margin-top:0.25rem"></select>
+      </label>
+      <label>Target Repo (leave empty for chat-only advisor)
+        <input id="nt-repo" value="orders-api" style="width:100%;margin-top:0.25rem" />
+      </label>
+      <label>Prompt
+        <textarea id="nt-prompt" rows="4" style="width:100%;margin-top:0.25rem" placeholder="Read TASKS.md for T-004..."></textarea>
+      </label>
+      <div class="btn-row" style="justify-content:flex-end">
+        <button onclick="closeNewTaskModal()">Cancel</button>
+        <button class="primary" onclick="submitNewTask()">Create &amp; Queue</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let selectedTaskId = localStorage.getItem('opencode_lab_selected_task') || null;
+    let cachedBots = [];
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function attentionBadge(att) {
+      if (att === 'needs_input') return '<span class="pill pill-needs_input">Needs input</span>';
+      if (att === 'ready_for_review') return '<span class="pill pill-ready_for_review">Ready for review</span>';
+      if (att === 'unresolved_delivery') return '<span class="pill pill-unresolved_delivery">Unresolved delivery</span>';
+      return '';
+    }
+
+    async function refreshHealth() {
+      try {
+        const h = await fetch('/healthz').then(r => r.json());
+        document.getElementById('health-pill').textContent =
+          `pod=${h.pod} · boots=${h.boot_count} · workers=${h.active_workers} · gitea=${h.gitea_reachable ? 'ok' : 'down'}`;
+      } catch {
+        document.getElementById('health-pill').textContent = 'disconnected — reconnecting…';
+      }
+    }
+
+    async function refreshSidebar() {
+      const [botsResp, tasksResp] = await Promise.all([
+        fetch('/api/bots').then(r => r.json()),
+        fetch('/api/tasks').then(r => r.json()),
+      ]);
+      cachedBots = botsResp.bots || [];
+      if (botsResp.gitea_browser_url) {
+        document.getElementById('gitea-link').href = botsResp.gitea_browser_url;
+      }
+      const tasks = tasksResp.tasks || [];
+      if (!selectedTaskId && tasks.length > 0) {
+        selectedTaskId = tasks[0].task_id;
+      }
+
+      const listEl = document.getElementById('bot-list');
+      const taskCards = tasks.map(t => `
+        <div class="bot-card ${t.task_id === selectedTaskId ? 'selected' : ''}" onclick="selectTask('${esc(t.task_id)}')">
+          <div class="bot-row">
+            <span class="bot-name">${esc(t.bot_id)} · <code>${esc(t.task_id)}</code></span>
+            <span class="pill pill-${esc(t.status)}">${esc(t.status)}</span>
+          </div>
+          <div class="bot-row" style="margin-top:0.25rem">
+            ${attentionBadge(t.attention_state)}
+            ${t.last_test_status !== 'unknown' ? `<span class="pill pill-${esc(t.last_test_status)}">tests: ${esc(t.last_test_status)}</span>` : ''}
+          </div>
+          <div class="bot-sub">${esc(t.title)}</div>
+        </div>
+      `).join('');
+
+      const idleBots = cachedBots.filter(b => !b.current_task_id).map(b => `
+        <div class="bot-card" onclick="openNewTaskModal('${esc(b.bot_id)}', ${b.requires_repo})">
+          <div class="bot-row">
+            <span class="bot-name">${esc(b.bot_id)}</span>
+            <span class="pill pill-idle">idle (${esc(b.profile)})</span>
+          </div>
+          <div class="bot-sub">Click to assign a task</div>
+        </div>
+      `).join('');
+
+      listEl.innerHTML = taskCards + idleBots;
+    }
+
+    async function refreshSelectedTask() {
+      if (!selectedTaskId) return;
+      const resp = await fetch(`/api/tasks/${encodeURIComponent(selectedTaskId)}`);
+      if (!resp.ok) return;
+      const { task, commands, messages } = await resp.json();
+
+      const branchHtml = task.branch_url
+        ? `<a href="${esc(task.branch_url)}" target="_blank" rel="noreferrer">${esc(task.branch)}</a>`
+        : '<em>no repo (chat-only)</em>';
+      const prHtml = task.pr_url
+        ? ` · <a href="${esc(task.pr_url)}" target="_blank" rel="noreferrer">PR #${esc(task.pr_number)}</a>`
+        : '';
+      const testHtml = task.last_test_status !== 'unknown'
+        ? `<span class="pill pill-${esc(task.last_test_status)}">Tests: ${esc(task.last_test_status)} ${esc(task.last_test_summary)}</span>`
+        : '<span class="pill pill-idle">Tests: not run</span>';
+      const reconcileBtn = task.attention_state === 'unresolved_delivery'
+        ? `<button class="warn" onclick="reconcileTask('${esc(task.task_id)}')">Reconcile Unresolved Delivery</button>`
+        : '';
+
+      document.getElementById('task-meta').innerHTML = `
+        <strong>${esc(task.task_id)}</strong> (${esc(task.bot_id)})
+        <span class="pill pill-${esc(task.status)}">${esc(task.status)}</span>
+        ${attentionBadge(task.attention_state)}
+        <span>Branch: ${branchHtml}${prHtml}</span>
+        <span>Profile: <code>${esc((task.profile_commit || '').slice(0, 8))}</code></span>
+        ${task.head_sha ? `<span>HEAD: <code>${esc(task.head_sha.slice(0, 8))}</code></span>` : ''}
+        ${testHtml}
+        ${reconcileBtn}
+      `;
+
+      const chatEl = document.getElementById('chat-box');
+      chatEl.innerHTML = (messages || []).map(m => `
+        <div class="msg ${esc(m.role)}">
+          <div class="msg-role">${esc(m.role)}${m.command_id ? ' · ' + esc(m.command_id) : ''}</div>
+          ${esc(m.content)}
+        </div>
+      `).join('') || '<span style="color:var(--muted)">Waiting for first turn…</span>';
+
+      const cmdEl = document.getElementById('cmd-strip');
+      cmdEl.innerHTML = '<strong>Commands (FIFO):</strong>' + (commands || []).map(c => `
+        <div class="cmd-row">
+          <code>${esc(c.command_id)}</code>
+          <span>${esc(c.kind)}</span>
+          <span>delivery=<strong>${esc(c.delivery_state)}</strong></span>
+          <span>completion=<strong>${esc(c.completion_state)}</strong></span>
+          <span style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.prompt)}</span>
+        </div>
+      `).join('');
+    }
+
+    function selectTask(taskId) {
+      selectedTaskId = taskId;
+      localStorage.setItem('opencode_lab_selected_task', taskId);
+      refreshSidebar();
+      refreshSelectedTask();
+    }
+
+    async function sendFollowup(mode) {
+      if (!selectedTaskId) return;
+      const input = document.getElementById('prompt-input');
+      const prompt = input.value.trim();
+      if (!prompt) return;
+      const r = await fetch(`/api/tasks/${encodeURIComponent(selectedTaskId)}/commands`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ prompt, mode }),
+      });
+      const data = await r.json();
+      if (r.ok) {
+        input.value = '';
+        document.getElementById('action-status').textContent =
+          `Queued ${data.command.command_id} (${data.command.delivery_state})`;
+        refreshSelectedTask();
+      } else {
+        document.getElementById('action-status').textContent = `Error: ${data.error}`;
+      }
+    }
+
+    async function interruptActive() {
+      if (!selectedTaskId) return;
+      const r = await fetch(`/api/tasks/${encodeURIComponent(selectedTaskId)}/interrupt`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}',
+      });
+      const data = await r.json();
+      document.getElementById('action-status').textContent =
+        r.ok ? `Interrupt sent (${data.command.command_id})` : `Error: ${data.error}`;
+      refreshSelectedTask();
+    }
+
+    async function reconcileTask(taskId) {
+      await fetch(`/api/tasks/${encodeURIComponent(taskId)}/reconcile`, { method: 'POST', body: '{}' });
+      refreshSelectedTask();
+    }
+
+    function openNewTaskModal(preselectBot, requiresRepo) {
+      const sel = document.getElementById('nt-bot');
+      sel.innerHTML = cachedBots.map(b => `<option value="${esc(b.bot_id)}">${esc(b.bot_id)} (${esc(b.profile)})</option>`).join('');
+      if (preselectBot) sel.value = preselectBot;
+      if (requiresRepo === false) document.getElementById('nt-repo').value = '';
+      else document.getElementById('nt-repo').value = 'orders-api';
+      document.getElementById('new-task-modal').classList.add('open');
+    }
+
+    function closeNewTaskModal() {
+      document.getElementById('new-task-modal').classList.remove('open');
+    }
+
+    async function submitNewTask() {
+      const bot_id = document.getElementById('nt-bot').value;
+      const target_repo = document.getElementById('nt-repo').value.trim() || null;
+      const prompt = document.getElementById('nt-prompt').value.trim();
+      if (!prompt) return;
+      const r = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ bot_id, target_repo, prompt }),
+      });
+      const data = await r.json();
+      if (r.ok) {
+        document.getElementById('nt-prompt').value = '';
+        closeNewTaskModal();
+        selectTask(data.task.task_id);
+      } else {
+        alert(data.error || 'Failed to create task');
+      }
+    }
+
+    async function tick() {
+      await Promise.all([refreshHealth(), refreshSidebar(), refreshSelectedTask()]);
+    }
+    tick();
+    setInterval(tick, 2500);
+  </script>
+</body>
+</html>

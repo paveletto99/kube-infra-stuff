@@ -1,0 +1,18 @@
+# Chat-only advisor egress policy: allows model-router (with injected API key)
+# and unauthenticated read-only HTTP to Gitea (solely to clone public bot-profiles
+# during bootstrap; no push credentials are injected).
+rules:
+- https:
+    hostnames:
+    - opanai-dev.openai.azure.com
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Bearer "
+        credentialUri: ate-secret://k8s.io/default/opencode-lab/model-router-credentials/api-key
+- http:
+    hostnames:
+    - gitea.opencode-lab.svc.cluster.local
+    ports:
+      numbers:
+      - 3000

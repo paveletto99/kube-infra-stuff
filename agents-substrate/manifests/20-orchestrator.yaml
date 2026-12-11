@@ -10,126 +10,27 @@ spec:
     requests:
       storage: 1Gi
 ---
-apiVersion: v1
-kind: ConfigMap
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
 metadata:
-  name: orchestrator-app
-  namespace: opencode-lab
-data:
-  server.py: |
-    import html
-    import json
-    import os
-    import sqlite3
-    import urllib.request
-    from datetime import datetime, timezone
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-
-    DB_PATH = os.environ.get("ORCHESTRATOR_DB_PATH", "/data/orchestrator.db")
-    PORT = int(os.environ.get("PORT", "8080"))
-    POD_NAME = os.environ.get("POD_NAME", "orchestrator")
-    GITEA_INTERNAL_URL = os.environ.get("GITEA_INTERNAL_URL", "http://gitea.opencode-lab.svc.cluster.local:3000")
-    GITEA_BROWSER_URL = os.environ.get("GITEA_BROWSER_URL", "http://localhost:13000")
-
-
-    def init_db():
-        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS boots ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-            "pod_name TEXT NOT NULL, "
-            "started_at TEXT NOT NULL)"
-        )
-        now = datetime.now(timezone.utc).isoformat()
-        conn.execute("INSERT INTO boots (pod_name, started_at) VALUES (?, ?)", (POD_NAME, now))
-        conn.commit()
-        count = conn.execute("SELECT COUNT(*) FROM boots").fetchone()[0]
-        last = conn.execute("SELECT pod_name, started_at FROM boots ORDER BY id DESC LIMIT 5").fetchall()
-        conn.close()
-        return count, last
-
-
-    def check_gitea():
-        try:
-            with urllib.request.urlopen(f"{GITEA_INTERNAL_URL}/api/healthz", timeout=2) as resp:
-                return resp.status == 200
-        except Exception:
-            return False
-
-
-    BOOT_COUNT, RECENT_BOOTS = init_db()
-
-
-    class Handler(BaseHTTPRequestHandler):
-        def _send(self, status, content_type, body):
-            data = body.encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def do_GET(self):
-            if self.path == "/healthz":
-                payload = {
-                    "status": "ok",
-                    "pod": POD_NAME,
-                    "db_path": DB_PATH,
-                    "boot_count": BOOT_COUNT,
-                    "gitea_reachable": check_gitea(),
-                }
-                self._send(200, "application/json", json.dumps(payload))
-                return
-
-            if self.path == "/" or self.path == "/index.html":
-                gitea_ok = check_gitea()
-                rows = "".join(
-                    f"<li><code>{html.escape(p)}</code> at {html.escape(ts)}</li>"
-                    for p, ts in RECENT_BOOTS
-                )
-                page = f"""<!doctype html>
-    <html lang="en">
-    <head>
-      <meta charset="utf-8" />
-      <title>OpenCode Lab — Orchestrator Dashboard</title>
-      <style>
-        body {{ font-family: system-ui, sans-serif; max-width: 780px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }}
-        .card {{ border: 1px solid #d1d5db; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem; }}
-        .ok {{ color: #065f46; font-weight: 600; }}
-        .warn {{ color: #92400e; font-weight: 600; }}
-        code {{ background: #f3f4f6; padding: 0.1rem 0.3rem; border-radius: 4px; }}
-      </style>
-    </head>
-    <body>
-      <h1>OpenCode Lab — Orchestrator Dashboard</h1>
-      <div class="card">
-        <h2>Phase 1 Environment Checkpoint</h2>
-        <p><strong>Pod:</strong> <code>{html.escape(POD_NAME)}</code></p>
-        <p><strong>SQLite PVC:</strong> <code>{html.escape(DB_PATH)}</code> (persisted boot count: <strong>{BOOT_COUNT}</strong>)</p>
-        <p><strong>Internal Gitea ({html.escape(GITEA_INTERNAL_URL)}):</strong>
-          <span class="{'ok' if gitea_ok else 'warn'}">{'reachable' if gitea_ok else 'unreachable'}</span>
-          — <a href="{html.escape(GITEA_BROWSER_URL)}" target="_blank" rel="noreferrer">Open Gitea in browser</a>
-        </p>
-      </div>
-      <div class="card">
-        <h2>Recent Persisted Boots (Resume Boundary Check)</h2>
-        <ul>{rows}</ul>
-      </div>
-    </body>
-    </html>"""
-                self._send(200, "text/html; charset=utf-8", page)
-                return
-
-            self._send(404, "text/plain; charset=utf-8", "not found\n")
-
-        def log_message(self, fmt, *args):
-            print(f"[orchestrator] {self.address_string()} - {fmt % args}", flush=True)
-
-
-    if __name__ == "__main__":
-        print(f"[orchestrator] listening on :{PORT} (db={DB_PATH}, boot_count={BOOT_COUNT})", flush=True)
-        HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+  name: opencode-orchestrator-ate-trust
+rules:
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["clustertrustbundles"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: opencode-orchestrator-ate-trust
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: opencode-orchestrator-ate-trust
+subjects:
+  - kind: ServiceAccount
+    name: orchestrator
+    namespace: opencode-lab
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -155,9 +56,8 @@ spec:
       serviceAccountName: orchestrator
       containers:
         - name: orchestrator
-          image: python:3.13-slim
-          imagePullPolicy: IfNotPresent
-          command: ["python3", "/app/server.py"]
+          image: localhost:5000/opencode-orchestrator:v0.3.0
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8080
@@ -167,20 +67,51 @@ spec:
               value: "8080"
             - name: ORCHESTRATOR_DB_PATH
               value: /data/orchestrator.db
+            - name: BOT_REGISTRY_PATH
+              value: /app/registry/bots.yaml
+            - name: EGRESS_POLICY_DIR
+              value: /app/egress
+            - name: ATESPACE
+              value: opencode-lab
+            - name: OPENCODE_TEMPLATE
+              value: opencode-coder
+            - name: ATE_API_ENDPOINT
+              value: api.ate-system.svc:443
+            - name: ATE_TOKEN_FILE
+              value: /var/run/secrets/ate-api/token
+            - name: ATENET_ROUTER_HOST
+              value: atenet-router.ate-system.svc.cluster.local
+            - name: ATENET_ROUTER_PORT
+              value: "8444"
+            - name: ATENET_ROUTER_SNI
+              value: atenet-router.ate-system.svc
+            - name: OPENCODE_SERVER_PASSWORD
+              value: lab-local
             - name: GITEA_INTERNAL_URL
               value: http://gitea.opencode-lab.svc.cluster.local:3000
             - name: GITEA_BROWSER_URL
               value: http://localhost:13000
+            - name: GITEA_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-admin-credentials
+                  key: token
             - name: POD_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
           volumeMounts:
-            - name: app
-              mountPath: /app
-              readOnly: true
             - name: data
               mountPath: /data
+            - name: ate-api-token
+              mountPath: /var/run/secrets/ate-api
+              readOnly: true
+            - name: podidentity
+              mountPath: /var/run/ate/podidentity
+              readOnly: true
+            - name: servicedns-ca
+              mountPath: /var/run/ate/servicedns
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /healthz
@@ -195,17 +126,37 @@ spec:
             periodSeconds: 15
           resources:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 100m
+              memory: 128Mi
             limits:
-              memory: 256Mi
+              memory: 512Mi
       volumes:
-        - name: app
-          configMap:
-            name: orchestrator-app
         - name: data
           persistentVolumeClaim:
             claimName: orchestrator-data
+        - name: ate-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: api.ate-system.svc
+                  expirationSeconds: 3600
+        - name: podidentity
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+        - name: servicedns-ca
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
 ---
 apiVersion: v1
 kind: Service

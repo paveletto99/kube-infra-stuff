@@ -13,3 +13,8 @@ rules:
     ports:
       numbers:
       - 3000
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Basic "
+        credentialUri: ate-secret://k8s.io/default/opencode-lab/gitea-coder-credentials/basic-auth

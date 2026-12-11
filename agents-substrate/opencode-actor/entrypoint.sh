@@ -16,4 +16,4 @@ if [ -f "${ate_ca}" ]; then
 fi
 
 cd /workspace/repo
-exec opencode serve --hostname 0.0.0.0 --port 4096
+exec python3 /usr/local/bin/actor-supervisor.py
