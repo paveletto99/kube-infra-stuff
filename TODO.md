@@ -10,3 +10,7 @@
 - [ ] scylla DB rust driver https://rust-driver.docs.scylladb.com/stable/
 - [ ] ollama kind https://github.com/open-webui/open-webui/tree/main/kubernetes/manifest
 - [ ] clickhouse version https://github.com/openlit/openlit/blob/main/assets/signoz-openlit.json
+
+## Agents
+- Svelte migration
+- Memora MCP integration

@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taste · dark infrastructure console</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&amp;family=Inter:wght@400&amp;display=swap">
+  <style>
+    :root {
+      --canvas: #141414;
+      --canvas-ink: #8a8a8a;
+      --canvas-ink-strong: #ededed;
+      --canvas-panel: rgba(28, 28, 28, .92);
+      --canvas-line: rgba(255, 255, 255, .1);
+    }
+    /* Copy this block unchanged when building from this taste. */
+    :root {
+      --taste-ground: oklch(16.2% .01 260);
+      --taste-panel: oklch(21.6% .008 260);
+      --taste-ink: oklch(79% .0011 260);
+      --taste-ink-soft: oklch(71.7% .0021 260);
+      --taste-muted: oklch(60.6% .0031 260);
+      --taste-line: oklch(24.7% .007 260);
+      --taste-accent: oklch(77% .1919 163.7);
+      --taste-accent-ground: oklch(24% .0722 183.7);
+      --taste-info: oklch(71% .15 272);
+      --taste-sans: "Inter", Helvetica, Arial, sans-serif;
+      --taste-mono: "IBM Plex Mono", monospace;
+      --taste-ease: cubic-bezier(0, 0, .2, 1);
+    }
+  </style>
+  <script src="canvas.js"></script>
+</head>
+<body>
+<!--
+TASTE · DARK INFRASTRUCTURE CONSOLE
+Source: https://oxide-console-preview.vercel.app/projects · captured 2026-12-17 at 1440 × 900 and 390 × 844 CSS px
+Feels: sparse and technical; blue-black ground, emerald wayfinding, small mono labels, almost still.
+Rules:
+  - Ground oklch(16.2% .01 260); ink 79% / 71.7% / 60.6% lightness; emerald oklch(77% .1919 163.7).
+  - Sans 400: heading 36/42, tracking -0.013em; body 14/18, +0.03em; mono labels 12/16, +0.64px, uppercase.
+  - Rail ≈ 16% of desktop width; content uses the rest; gutters ≈ 3.5% of content, mobile 24px; keep spare ground.
+  - Hairlines 1px: oklch(24.7% .007 260) inside, 31.6% at frames; controls radius 2px, tables 4px; no elevation.
+  - Controls 32px high, nav 28px, table header 36px, rows 44px; spacing 8/12/16/32; icon-to-label gap 8px.
+  - Hover changes fill only; focus outline 2px, 100ms cubic-bezier(0,0,.2,1); press stays still; no looping motion.
+Swaps: SuisseIntl → Inter; GT America Mono → IBM Plex Mono (open-license substitutes, metrics differ).
+Avoid: pure white ink, heavy headings, rounded pills, decorative gradients, elevated cards, hover translation.
+Evidence: numbers from rendered CSS / browser measurements; layout shares and palette shares ≈ screenshot-derived.
+States: hover / focus from source CSS; press has no extra transform; disabled from its button CSS, not visible initially.
+Reference: source.png is the reference: not committed, remove it before sharing. Only the Source piece uses it.
+Remote: Google Fonts supplies the substitutes; offline viewing uses the declared system fallbacks.
+Scale: reconstructed elements use source CSS sizes; only the whole Source screenshot is reduced to fit.
+-->
+
+<template id="source" data-name="Source · whole desktop reference, 1440 × 900" data-w="700">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-muted); font: 12px/18px var(--taste-sans); }
+    figure { margin: 0; padding: 16px; }
+    img { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; object-fit: contain; }
+    figcaption { padding-top: 12px; overflow-wrap: anywhere; }
+    .unavailable { padding: 32px 16px; border: 1px solid var(--taste-line); }
+    [hidden] { display: none; }
+  </style>
+  <figure>
+    <img src="source.png" width="1440" height="900" alt="Whole desktop reference of the projects console, kept only for comparison.">
+    <div class="unavailable" hidden>The local reference is not included in Git. Open the source URL for comparison.</div>
+    <figcaption>1440 × 900 CSS px · 17 Dec 2026 · https://oxide-console-preview.vercel.app/projects · comparison only, not for sharing</figcaption>
+  </figure>
+</template>
+
+<template id="palette" data-name="Palette · blue-black, neutral ink, emerald and violet" data-w="680">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 12px/18px var(--taste-mono); }
+    .wrap { padding: 28px; }
+    .strip { display: flex; height: 112px; outline: 1px solid oklch(31.6% .006 260); }
+    .strip > div { min-width: 0; }
+    .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 20px; margin-top: 24px; }
+    .keys i { display: block; width: 32px; height: 20px; margin-bottom: 8px; outline: 1px solid var(--taste-line); }
+    .role, p { color: var(--taste-muted); font: 400 12px/18px var(--taste-sans); }
+    p { margin: 24px 0 0; }
+  </style>
+  <div class="wrap">
+    <div class="strip" aria-label="Approximate desktop pixel shares: mostly blue-black, then violet notice and dark panel, with very small ink and accent bands.">
+      <div style="flex:88.6;background:var(--taste-ground)"></div>
+      <div style="flex:5.3;background:oklch(24% .0479 292)"></div>
+      <div style="flex:3.4;background:var(--taste-panel)"></div>
+      <div style="flex:.4;background:var(--taste-line)"></div>
+      <div style="flex:.3;background:oklch(31.6% .006 260)"></div>
+      <div style="flex:.7;background:var(--taste-accent-ground)"></div>
+      <div style="flex:.3;background:oklch(30.8% .0938 180.4)"></div>
+      <div style="flex:.22;background:var(--taste-ink)"></div>
+      <div style="flex:.16;background:var(--taste-ink-soft)"></div>
+      <div style="flex:.16;background:var(--taste-muted)"></div>
+      <div style="flex:.1;background:oklch(48.3% .0041 260)"></div>
+      <div style="flex:.08;background:oklch(90% .0001 260)"></div>
+      <div style="flex:.16;background:var(--taste-accent)"></div>
+      <div style="flex:.12;background:var(--taste-info)"></div>
+    </div>
+    <div class="keys">
+      <div><i style="background:var(--taste-ground)"></i>#0b0e12<div class="role">ground · page, rail · ≈89%</div></div>
+      <div><i style="background:oklch(24% .0479 292)"></i>#201b34<div class="role">notice ground · banner · ≈5%</div></div>
+      <div><i style="background:var(--taste-panel)"></i>#181a1d<div class="role">panel · table header · ≈3%</div></div>
+      <div><i style="background:var(--taste-line)"></i>#1f2124<div class="role">line · inner dividers</div></div>
+      <div><i style="background:oklch(31.6% .006 260)"></i>#303235<div class="role">line · frames, controls</div></div>
+      <div><i style="background:var(--taste-accent-ground)"></i>#002923<div class="role">accent ground · selected, action</div></div>
+      <div><i style="background:oklch(30.8% .0938 180.4)"></i>#003e32<div class="role">accent hover · action CSS</div></div>
+      <div><i style="background:var(--taste-ink)"></i>#bababb<div class="role">ink · body, navigation</div></div>
+      <div><i style="background:var(--taste-ink-soft)"></i>#a3a4a5<div class="role">soft ink · labels</div></div>
+      <div><i style="background:var(--taste-muted)"></i>#818284<div class="role">muted · times, group labels</div></div>
+      <div><i style="background:oklch(48.3% .0041 260)"></i>#5d5e61<div class="role">disabled · pagination</div></div>
+      <div><i style="background:oklch(90% .0001 260)"></i>#dedede<div class="role">raised ink · row links</div></div>
+      <div><i style="background:var(--taste-accent)"></i>#00d892<div class="role">emerald · heading, selected, action</div></div>
+      <div><i style="background:var(--taste-info)"></i>#8199fe<div class="role">violet-blue · notice ink</div></div>
+    </div>
+    <p>≈ desktop pixel shares grouped by surface; sub-1% ink bands are estimates. Hex values are sRGB previews; CSS uses measured OKLCH.</p>
+  </div>
+</template>
+
+<template id="fonts" data-name="Fonts · open sans and mono substitutes, regular only" data-w="680">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .specimen { padding: 28px; }
+    .specimen + .specimen { border-top: 1px solid var(--taste-line); font-family: var(--taste-mono); }
+    .top { display: grid; grid-template-columns: 136px 1fr; gap: 24px; align-items: end; }
+    .aa { font-size: 96px; line-height: 100px; font-weight: 400; letter-spacing: -.013em; }
+    .alphabet { font-size: 14px; line-height: 24px; overflow-wrap: anywhere; color: var(--taste-ink-soft); }
+    .sample { margin-top: 24px; font-size: 22px; line-height: 28px; }
+    .name { margin-top: 12px; color: var(--taste-muted); font: 12px/18px var(--taste-sans); }
+    .mono .sample { font-size: 12px; line-height: 16px; letter-spacing: .64px; text-transform: uppercase; }
+  </style>
+  <div class="specimen">
+    <div class="top"><div class="aa">Aa</div><div class="alphabet">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz<br>0123456789</div></div>
+    <div class="sample">Keep the system in view</div>
+    <div class="name">Inter · 400 · headings, body, navigation · SuisseIntl substitute (SIL OFL)</div>
+  </div>
+  <div class="specimen mono">
+    <div class="top"><div class="aa">Aa</div><div class="alphabet">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz<br>0123456789</div></div>
+    <div class="sample">Resource / Scope / Last observed</div>
+    <div class="name">IBM Plex Mono · 400 · labels, actions, metadata · GT America Mono substitute (SIL OFL)</div>
+  </div>
+</template>
+
+<template id="type-scale" data-name="Type scale · heading, body and two mono labels" data-w="720">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 28px; }
+    .row { padding: 20px 0; border-bottom: 1px solid var(--taste-line); }
+    .row:first-child { padding-top: 0; }
+    .row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .label { margin-top: 12px; color: var(--taste-muted); font: 11px/16px var(--taste-mono); }
+  </style>
+  <div class="wrap">
+    <div class="row"><div style="font:400 36px/42px var(--taste-sans);letter-spacing:-.013em;color:var(--taste-accent)">Infrastructure, in focus</div><div class="label">page heading · 400 · 36/42 · −0.013em</div></div>
+    <div class="row"><div style="font:400 14px/18px var(--taste-sans);letter-spacing:.03em">See the resources that keep your services running.</div><div class="label">body / navigation / row · 400 · 14/18 · +0.03em</div></div>
+    <div class="row"><div style="font:400 12px/16px var(--taste-mono);letter-spacing:.64px;text-transform:uppercase">Reconcile interval</div><div class="label">action / column / shortcut · 400 · 12/16 · +0.64px</div></div>
+    <div class="row"><div style="font:400 11px/16px var(--taste-mono);letter-spacing:.64px;text-transform:uppercase">Development cluster</div><div class="label">rail group label · 400 · 11/16 · +0.64px</div></div>
+  </div>
+</template>
+
+<template id="signature" data-name="Signature · emerald resource heading on spare ground" data-w="680">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-accent); font-family: var(--taste-sans); }
+    .wrap { padding: 48px 40px 64px; }
+    h1 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 36px; line-height: 42px; font-weight: 400; letter-spacing: -.013em; }
+    svg { flex: none; width: 24px; height: 24px; }
+  </style>
+  <div class="wrap">
+    <h1><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 4h8l3 3h9v14H2z"/><path fill="var(--taste-ground)" d="M2 8h20v2H2z"/></svg>Namespaces</h1>
+  </div>
+</template>
+
+<template id="primary-button" data-name="Button · primary rest, hover, press, focus and disabled" data-w="680">
+  <style>
+    :host { display: block; background: var(--taste-ground); font-family: var(--taste-mono); }
+    .wrap { display: flex; flex-wrap: wrap; gap: 24px 16px; padding: 32px; }
+    button { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 0; border-radius: 2px; color: var(--taste-accent); background: var(--taste-accent-ground); font: 400 12px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; cursor: pointer; transition: outline-width 100ms var(--taste-ease); }
+    button::after { content: ""; position: absolute; inset: 0; border: 1px solid color-mix(in oklab, currentColor 5%, transparent); border-radius: 2px; pointer-events: none; }
+    button:hover:not(:disabled), button.is-hover, button:active:not(:disabled), button.is-press { background: oklch(30.8% .0938 180.4); }
+    button:focus-visible, button.is-focus { outline: 2px solid oklch(56.3% .1714 170.4); outline-offset: 0; }
+    button:disabled { color: color-mix(in oklab, var(--taste-accent) 40%, transparent); cursor: not-allowed; }
+    .plus { position: relative; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+    .plus::before, .plus::after { content: ""; position: absolute; background: var(--taste-accent-ground); }
+    .plus::before { left: 3px; top: 5px; width: 6px; height: 2px; }
+    .plus::after { left: 5px; top: 3px; width: 2px; height: 6px; }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+  </style>
+  <div class="wrap">
+    <button type="button" aria-label="Add resource, resting state"><span class="plus" aria-hidden="true"></span>Add resource</button>
+    <button type="button" class="is-hover" aria-label="Add resource, hover state"><span class="plus" aria-hidden="true"></span>Add resource</button>
+    <button type="button" class="is-press" aria-label="Add resource, pressed state"><span class="plus" aria-hidden="true"></span>Add resource</button>
+    <button type="button" class="is-focus" aria-label="Add resource, focus state"><span class="plus" aria-hidden="true"></span>Add resource</button>
+    <button type="button" disabled><span class="plus" aria-hidden="true"></span>Add resource</button>
+  </div>
+</template>
+
+<template id="navigation" data-name="Navigation · selected, rest, hover and keyboard focus" data-w="520">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 400 14px/18px var(--taste-sans); letter-spacing: .03em; }
+    .wrap { display: flex; gap: 32px; padding: 28px; }
+    nav { width: 203px; }
+    .group { margin-bottom: 8px; color: var(--taste-muted); font: 400 11px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; }
+    a { display: flex; align-items: center; gap: 8px; box-sizing: border-box; height: 28px; padding: 0 8px; color: inherit; text-decoration: none; border-radius: 2px; transition: outline-width 100ms var(--taste-ease); }
+    a:hover, a.is-hover { background: var(--taste-line); }
+    a[aria-current] { color: var(--taste-accent); background: var(--taste-accent-ground); }
+    a:active { background: var(--taste-line); }
+    a:focus-visible, a.is-focus { outline: 2px solid oklch(56.3% .1714 170.4); outline-offset: 0; }
+    svg { width: 16px; height: 16px; flex: none; }
+    .other { padding-top: 24px; }
+    @media (prefers-reduced-motion: reduce) { a { transition: none; } }
+  </style>
+  <div class="wrap">
+    <nav aria-label="Cluster resources">
+      <div class="group">Local cluster</div>
+      <a href="#namespaces" aria-current="page"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1 3h5l2 2h7v9H1z"/></svg>Namespaces</a>
+      <a href="#controllers"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3h10v10H3zM6 0v3m4-3v3M6 13v3m4-3v3M0 6h3m-3 4h3m10-4h3m-3 4h3"/></svg>Controllers</a>
+      <a href="#metrics"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1 14V2m0 12h14M4 10l3-4 3 2 4-6"/></svg>Metrics</a>
+    </nav>
+    <nav class="other" aria-label="Navigation state examples">
+      <a href="#controllers-hover" class="is-hover">Controllers</a>
+      <a href="#metrics-focus" class="is-focus">Metrics</a>
+    </nav>
+  </div>
+</template>
+
+<template id="resource-table" data-name="Table · resource rows, underlined links and row actions" data-w="720">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 400 14px/18px var(--taste-sans); letter-spacing: .03em; }
+    .wrap { padding: 28px; }
+    .frame { border: 1px solid oklch(31.6% .006 260); border-radius: 4px; overflow: hidden; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th, td { box-sizing: border-box; }
+    th { height: 36px; padding: 0 12px; background: var(--taste-panel); font: 400 12px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; text-align: left; }
+    td { height: 44px; padding: 0 12px; border-top: 1px solid var(--taste-line); }
+    th + th, td + td { border-left: 1px solid var(--taste-line); }
+    th:first-child { width: 25%; }
+    th:nth-child(2) { width: 35%; }
+    th:last-child { width: 16px; }
+    a { color: oklch(90% .0001 260); text-decoration: underline; text-decoration-color: oklch(48.3% .0041 260); transition: outline-width 100ms var(--taste-ease); }
+    a:hover { text-decoration-color: var(--taste-muted); }
+    a:active { color: var(--taste-ink); }
+    a:focus-visible, button:focus-visible { outline: 2px solid oklch(56.3% .1714 170.4); outline-offset: 0; }
+    .time { color: var(--taste-muted); }
+    button { display: block; width: 24px; height: 32px; margin: 0 -4px; padding: 0; border: 0; border-radius: 2px; color: var(--taste-ink); background: transparent; cursor: pointer; transition: outline-width 100ms var(--taste-ease); }
+    button:hover, button:active { background: var(--taste-line); }
+    svg { width: 12px; height: 16px; }
+    @media (prefers-reduced-motion: reduce) { a, button { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="frame">
+      <table aria-label="Example namespace inventory">
+        <thead><tr><th scope="col">Name</th><th scope="col">Description</th><th scope="col">Observed</th><th scope="col" aria-label="Actions"></th></tr></thead>
+        <tbody>
+          <tr><td><a href="#edge-lab">edge-lab</a></td><td>Network experiments</td><td>Dec 17 <span class="time">09:42</span></td><td><button type="button" aria-label="Actions for edge-lab"><svg viewBox="0 0 12 16" aria-hidden="true"><circle cx="6" cy="3" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="6" cy="13" r="1"/></svg></button></td></tr>
+          <tr><td><a href="#worker-pool">worker-pool</a></td><td>Reconcile workloads</td><td>Dec 17 <span class="time">09:40</span></td><td><button type="button" aria-label="Actions for worker-pool"><svg viewBox="0 0 12 16" aria-hidden="true"><circle cx="6" cy="3" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="6" cy="13" r="1"/></svg></button></td></tr>
+          <tr><td><a href="#signals">signals</a></td><td>Cluster telemetry</td><td>Dec 17 <span class="time">09:38</span></td><td><button type="button" aria-label="Actions for signals"><svg viewBox="0 0 12 16" aria-hidden="true"><circle cx="6" cy="3" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="6" cy="13" r="1"/></svg></button></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</template>
+
+<template id="notice" data-name="Notice · violet information band with inline action" data-w="640">
+  <style>
+    :host { display: block; background: var(--taste-ground); font: 400 14px/18px var(--taste-sans); letter-spacing: .03em; }
+    .wrap { padding: 32px 24px; }
+    aside { display: flex; justify-content: center; align-items: center; gap: 8px; height: 40px; color: var(--taste-info); background: oklch(24% .0479 292); }
+    .info { display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; font: 400 11px/14px var(--taste-sans); color: oklch(24% .0479 292); background: var(--taste-info); }
+    button { display: flex; align-items: center; gap: 4px; border: 0; padding: 0; color: inherit; background: transparent; font: inherit; letter-spacing: inherit; cursor: pointer; transition: outline-width 100ms var(--taste-ease); }
+    button:active { opacity: .85; }
+    button:focus-visible { outline: 2px solid oklch(56.3% .1714 170.4); outline-offset: 0; }
+    svg { width: 12px; height: 12px; }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+  </style>
+  <div class="wrap"><aside><span class="info" aria-hidden="true">i</span>Connected to the local cluster.<button type="button">View context<svg viewBox="0 0 12 12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 2 4 4-4 4"/></svg></button></aside></div>
+</template>
+
+<template id="command-launcher" data-name="Command · compact launcher and focus state" data-w="520">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-muted); font-family: var(--taste-mono); }
+    .wrap { display: grid; grid-template-columns: 203px 203px; gap: 24px; padding: 32px; }
+    button { display: flex; align-items: center; gap: 8px; width: 203px; height: 32px; padding: 0 8px; border: 1px solid oklch(31.6% .006 260); border-radius: 2px; background: transparent; color: inherit; font: 400 12px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; cursor: pointer; transition: outline-width 100ms var(--taste-ease); }
+    button:hover, button:active { background: var(--taste-line); }
+    button:focus-visible, button.is-focus { outline: 2px solid oklch(56.3% .1714 170.4); outline-offset: 0; }
+    kbd { margin-left: auto; font: inherit; font-size: 11px; letter-spacing: 0; }
+    svg { width: 16px; height: 16px; flex: none; }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+  </style>
+  <div class="wrap">
+    <button type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m3 4 4 4-4 4m6 0h4"/></svg>Find<kbd>CTRL+K</kbd></button>
+    <button type="button" class="is-focus"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m3 4 4 4-4 4m6 0h4"/></svg>Find<kbd>CTRL+K</kbd></button>
+  </div>
+</template>
+
+<template id="surfaces" data-name="Corners · flat control, table frame and inner hairlines" data-w="520">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink-soft); font: 400 12px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; }
+    .wrap { display: flex; align-items: center; gap: 32px; padding: 32px; }
+    .control { display: grid; place-items: center; width: 96px; height: 32px; border: 1px solid oklch(31.6% .006 260); border-radius: 2px; }
+    .frame { width: 120px; border: 1px solid oklch(31.6% .006 260); border-radius: 4px; overflow: hidden; }
+    .frame div { display: grid; place-items: center; height: 36px; background: var(--taste-panel); }
+    .frame div + div { height: 44px; background: var(--taste-ground); border-top: 1px solid var(--taste-line); }
+    .hairlines { display: grid; gap: 16px; width: 112px; }
+    .hairlines span { height: 1px; background: var(--taste-line); }
+  </style>
+  <div class="wrap"><div class="control">Context</div><div class="frame"><div>Scope</div><div>Local</div></div><div class="hairlines" aria-label="Three flat inner dividers"><span></span><span></span><span></span></div></div>
+</template>
+
+<template id="application" data-name="Application · new controller settings card" data-w="600">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 400 14px/18px var(--taste-sans); letter-spacing: .03em; }
+    .wrap { padding: 32px; }
+    .card { border: 1px solid oklch(31.6% .006 260); border-radius: 4px; }
+    header { padding: 24px; border-bottom: 1px solid var(--taste-line); }
+    .eyebrow { color: var(--taste-muted); font: 400 11px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; }
+    h2 { margin: 12px 0 0; color: var(--taste-accent); font: 400 36px/42px var(--taste-sans); letter-spacing: -.013em; }
+    p { margin: 12px 0 0; color: var(--taste-ink-soft); }
+    form { padding: 24px; }
+    label { display: block; margin-bottom: 8px; color: var(--taste-ink-soft); font: 400 12px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; }
+    .field + .field { margin-top: 24px; }
+    input { box-sizing: border-box; width: 100%; height: 32px; padding: 0 8px; border: 1px solid oklch(31.6% .006 260); border-radius: 2px; color: var(--taste-ink); background: var(--taste-ground); font: 400 14px/18px var(--taste-sans); letter-spacing: .03em; }
+    .help { margin-top: 8px; font-size: 14px; color: var(--taste-muted); }
+    footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--taste-line); }
+    output { color: var(--taste-muted); font: 400 12px/16px var(--taste-mono); }
+    button { position: relative; height: 32px; padding: 0 12px; border: 1px solid color-mix(in oklab, var(--taste-accent) 5%, transparent); border-radius: 2px; background: var(--taste-accent-ground); color: var(--taste-accent); font: 400 12px/16px var(--taste-mono); letter-spacing: .64px; text-transform: uppercase; cursor: pointer; }
+    button:hover, button:active { background: oklch(30.8% .0938 180.4); }
+    input:focus-visible, button:focus-visible { outline: 2px solid oklch(56.3% .1714 170.4); outline-offset: 0; }
+    input, button { transition: outline-width 100ms var(--taste-ease); }
+    @media (prefers-reduced-motion: reduce) { input, button { transition: none; } }
+  </style>
+  <div class="wrap"><section class="card" aria-labelledby="settings-title">
+    <header><div class="eyebrow">Controller configuration</div><h2 id="settings-title">Reconcile settings</h2><p>Keep the interval and scope beside the work.</p></header>
+    <form>
+      <div class="field"><label for="scope">Namespace</label><input id="scope" name="scope" value="edge-lab" required aria-describedby="scope-help"><div id="scope-help" class="help">Limit this controller to one namespace.</div></div>
+      <div class="field"><label for="interval">Interval in seconds</label><input id="interval" name="interval" type="number" value="30" min="1" max="3600" step="1" required></div>
+      <footer><output aria-live="polite">Local preview only</output><button type="submit">Save settings</button></footer>
+    </form>
+  </section></div>
+</template>
+
+<script>
+  taste.setup('source', (root) => {
+    const image = root.querySelector('img');
+    const unavailable = root.querySelector('.unavailable');
+    const showMissingReference = () => { image.hidden = true; unavailable.hidden = false; };
+    image.addEventListener('error', showMissingReference);
+    if (image.complete && !image.naturalWidth) showMissingReference();
+    return () => image.removeEventListener('error', showMissingReference);
+  });
+  taste.setup('resource-table', (root) => {
+    // Original icons inherit their surrounding row-action ink.
+    root.querySelectorAll('svg').forEach((icon) => icon.setAttribute('fill', 'currentColor'));
+  });
+  taste.setup('application', (root) => {
+    const form = root.querySelector('form');
+    const output = root.querySelector('output');
+    const savePreviewSettings = (event) => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      output.textContent = 'Saved in this preview';
+    };
+    form.addEventListener('submit', savePreviewSettings);
+    return () => form.removeEventListener('submit', savePreviewSettings);
+  });
+</script>
+</body>
+</html>

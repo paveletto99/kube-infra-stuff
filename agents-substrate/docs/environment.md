@@ -77,6 +77,19 @@ Run [`../scripts/port-forward.sh`](../scripts/port-forward.sh) from Debian/WSL2 
 | **Actor suspension (`my-counter-1`, `opencode-smoke`)** | Substrate captures memory, rootfs, and `/workspace` `durableDir` into in-cluster `rustfs` (`gs://ate-snapshots/`) and releases the worker pod; next routed request resumes the actor transparently. | Verified on `my-counter-1` (`1 -> 2` across worker pods) and `opencode-smoke` (session `ses_d99cab011fferX6vCnV2h8901b` intact after sync suspend/resume). |
 | **Rebuilding / deleting the Kind cluster** | **Outside the default resume boundary.** `local-path` PVs (`gitea-data`, `orchestrator-data`, Substrate `postgres-0`, `rustfs`) live inside the Kind node container and are deleted when `kind delete cluster` runs. Supporting cluster rebuild survival requires an explicit backup/restore test (dumping Gitea data, orchestrator SQLite DB, Substrate Postgres, and RustFS snapshots). | Documented boundary; scripts under `scripts/` allow fast clean reprovisioning. |
 
+### Recover crashed OpenCode actors
+
+If WSL or a Substrate worker restarts with a live actor, Substrate may mark it `ACTOR_STATE_CRASHED`. Unlike suspended actors, crashed actors do not wake on a dashboard request. Suspend idle actors with `kubectl ate suspend actor <actor> -a opencode-lab --mode=sync` before a planned shutdown so they have a durable snapshot.
+
+With the cluster running, use [recover-opencode-actors.py](../scripts/recover-opencode-actors.py) from the repository root. Pass the exact actor names shown by `kubectl ate get actors -a opencode-lab`:
+
+```bash
+python3 agents-substrate/scripts/recover-opencode-actors.py task-t-001-coder-04 task-t-002-coder-05
+python3 agents-substrate/scripts/recover-opencode-actors.py --apply task-t-001-coder-04 task-t-002-coder-05
+```
+
+The first command only previews; the second reverts crashed actors with a completed durable snapshot and verifies they resume. Run only one recovery at a time and pause dashboard commands for those actors until it completes. Local work since the snapshot may be lost, but recovery does not reset Gitea branches or the orchestrator database. Check the original session and branch before resending failed commands. If a revert succeeded but the actor is still suspended, resume it normally instead of reverting again.
+
 ## 7. Scripts Reference
 
 1. [`../scripts/bootstrap-cluster.sh`](../scripts/bootstrap-cluster.sh) — creates the `opencode-lab` Kind + Cilium cluster using [`../kind-cilium/`](../kind-cilium).
