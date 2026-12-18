@@ -2,7 +2,24 @@
 
 **Demo goal.** From Debian on WSL2, supervise ten named OpenCode coders working against one Gitea repository. Send a follow-up to an individual bot from a dashboard or Telegram. One independent reviewer posts a first pass on each PR. The operator works through the reviewed changes in Gitea and makes the merge decisions.
 
-**Status.** Phases 1–3 complete and verified on `opencode-lab` (see [docs/environment.md](./docs/environment.md)); Phases 4–6 describe upcoming work. The first milestone uses two concurrent coders. The full demo gives ten coders one task each and produces ten PRs. Record peak concurrency separately from total tasks completed.
+**Status.** Phases 1–3 and [independent reviewer delegation](./docs/reviewer-corrections.md) have been verified on `opencode-lab`. The [worker pool](./manifests/40-opencode-workerpool.yaml) reached 10/10 ready. Gitea PR automation, Telegram delivery and the ten-task rehearsal remain open. See [environment and limits](./docs/environment.md).
+
+## Delivery plan
+
+**Start with 4A.** Give the operator a way to publish one selected coder task to Gitea. Prove that retrying after a restart finds the same PR before enabling automatic publication. Keep approval and merge with the operator throughout.
+
+| Order | Deliverable | Evidence required to move on |
+|---|---|---|
+| 4A | Publish or find a PR for a task branch | Two selected tasks produce two PRs. A retry, restart and later push preserve both PR numbers. |
+| 4B | Queue revisions from signed webhooks | Replaying a delivery or reconciling after downtime schedules one review per current head. |
+| 4C | Run independent checks and post a comment review | The planted pagination defect fails acceptance and gets an actionable line comment. A stale head cannot become ready. |
+| 4D | Route human corrections and rehearse a merge | A human request reaches the original session once. The corrected SHA receives a fresh review. After a human merge, the next candidate passes against the new `main`. |
+| 5A → 5B | Add the optional Telegram client, then durable replies and notifications | One authorized update produces one command across restart. An old reply stays with its original task. The dashboard works during an outage. |
+| 6A → 6B | Measure capacity, then rehearse recovery | Ten distinct exercises have ten PRs with current reviews and recorded human decisions. Report actual peak concurrency and any skipped channel. |
+
+**Live baseline (2026-12-18).** Orchestrator task `T-005` (`coder-06`, rate limits, `cb142e044967`) went to reviewer `T-009`, which delegated `T-010` (`coder-03`, currency, `41af7189bc33`). Both branches passed independent checks. Replaying `CMD-0024` returned the same assignment. These were branch-level checks; there were no PRs at the checkpoint. The first trial produced duplicate work on `task/t-007/coder-02` and an extra branch `task/t-007/coder-06`. Exclude both from publication and demo counts.
+
+Track the existing checkboxes below as the acceptance criteria. Record the repository, task, exercise, PR number, full head SHA, test outcome and review ID for each live checkpoint. Keep a failed attempt in the evidence alongside the successful retry.
 
 ## 1. Establish the local environment
 
@@ -37,16 +54,39 @@
 
 ## 4. Make Gitea the review inbox
 
-- [ ] Publish one PR per coding task. Keep a stable branch-to-task mapping so retries or corrections update the same PR. Use independent branches targeting main; introduce a stacked PR only for a known dependency.
-- [ ] Register a signed in-cluster webhook for PR creation and new commits. Verify the signature, persist the event and enqueue the PR revision. Give the reviewer a fresh session per PR and one active review slot initially.
-- [ ] Give the reviewer the task criteria, exact diff, relevant context and observed CI results. Have it post a short summary and actionable line comments through the Gitea review API, tied to the reviewed commit. Use a comment review; the operator approves.
-- [ ] Key reviews by repo, PR number and head SHA. Reconcile an existing submission on replay. On a new push, clear the ready label, review the new revision and confirm its head is still current before setting the label again. Reconcile missed events on startup.
-- [ ] Filter open PRs by ready-for-human and sort oldest first. Test requesting a change from the PR: a human mention routes to the owning coding session, a bot-authored review alone does not start an endless fix loop.
+### 4A. Publish one PR per task
+
+- [ ] Persist the `TASKS.md` exercise ID separately from the orchestrator task ID. Map the exercise to its expected module, test file and [acceptance case](./repos/orders-api/acceptance/test_acceptance.py). For older tasks require an explicit mapping. The verified examples are task `T-005` → exercise `T-007` and task `T-010` → exercise `T-006`. Block publication on a missing mapping, unexpected branch or out-of-scope diff.
+- [ ] Extend [GiteaClient](./orchestrator/substrate_client.py) and the [store](./orchestrator/store.py) to find a PR by repository, exact head branch and base `main`. Reuse `pr_number` and `pr_url`. Serialize creation per task. After a timeout, look up the remote PR before retrying. Surface ambiguous, closed or merged matches for operator action.
+- [ ] Add a publish action to the [operator API](./orchestrator/app.py) and [dashboard](./orchestrator/static/index.html). Test concurrent requests and a crash after Gitea creates a PR but before SQLite records it. Pilot only explicitly selected heads after rechecking their SHAs. Then enable publication for newly completed coder tasks via the [worker](./orchestrator/worker.py). Leave historical branches alone.
+- [ ] Verify the two pilot tasks each retain one PR across retries and corrections. Keep branches independent unless a known dependency requires a stacked PR.
+
+### 4B. Receive and reconcile revisions
+
+- [ ] Verify delivery identifiers, event names, payloads and comment-review support against the pinned Gitea 28.4.0 instance. Register a signed in-cluster webhook for PR creation, new commits and comments on configured repositories. Verify the signature before creating work. Persist the delivery ID and pending work together before acknowledging.
+- [ ] Reuse the `reviews` key `(repo, pr_number, head_sha)` for PR review state. Keep operator consent in `correction_reviews` separate. A webhook can queue a read-only review; only an explicit operator action can authorize A2A corrections or independent delegation. Test duplicate, out-of-order and missed deliveries with the same reconciliation path used at startup.
+- [ ] Start with one active review slot. On a new push clear the ready label, supersede pending work for older heads and queue the latest revision. At startup compare open PRs with local records to recover missed updates.
+
+### 4C. Review the current commit
+
+- [ ] Run unit tests and the mapped acceptance case in an isolated checkout of the exact head. Use trusted acceptance tests and record the tested SHA and result separately from the coder's report. Keep missing or failed checks visible.
+- [ ] Give a fresh read-only reviewer session the criteria, exact diff, relevant context and observed CI results for each revision. Have the orchestrator post a `COMMENT` review with a summary and actionable line comments tied to the reviewed SHA. Store the returned review ID and reconcile uncertain submissions before retrying.
+- [ ] Re-read the PR head before posting or applying `ready-for-human`. Require passing checks and no unresolved findings for that label. Test a push during review and a restart after Gitea accepts the comment.
+
+### 4D. Close the loop with the operator
+
+- [ ] Use the [pagination exercise](./scripts/verify-faulty-boundary.sh) on a dedicated test branch. Route an authorized human mention by PR and comment ID through the existing FIFO queue. Replay the mention and ignore bot comments. Confirm the same coder session updates the same PR and the corrected revision passes the exact-multiple boundary case.
+- [ ] Add a repeatable Phase 4 checkpoint under `scripts/`. Capture old and new heads, review IDs, command ID, label transitions and the next candidate's integration result. Stop for the operator's merge decision. Mark the merged task complete so an idle coder can be reassigned without losing its history.
+- [ ] In Gitea, filter open PRs by `ready-for-human` and sort oldest first. Confirm the operator can identify the reviewed revision and inspect its checks before approving.
 - [ ] Have the human merge one PR and run the integration checks for the next candidate against the updated main. Treat a merge queue as a separate experiment. Verify the pinned Gitea release and required merge-group CI support before enabling it.
 
 **Checkpoint:** a human can review every PR from Gitea, identify the planted defect, steer the author and see a fresh review on the corrected commit.
 
 ## 5. Add an optional Rust Telegram adapter
+
+**5A — Command delivery.** Start after 4D. Replace the [standby workload](./manifests/30-telegram-adapter.yaml) and keep it disabled by default. First prove `/bots`, `/status` and `/tell` with a fake Telegram endpoint. Persist the cursor and reply mappings through the orchestrator's SQLite store. Test a crash between command acceptance and acknowledgment.
+
+**5B — Operator rehearsal.** Add `/new`, `/ask`, confirmed `/stop`, threaded replies and retryable notifications. Verify that replaying `/stop` cannot interrupt a later turn. Enable one poller only after the operator provisions the bot and allowlist. If Telegram is unavailable, continue the dashboard rehearsal and leave the two-channel checkpoint open.
 
 - [ ] After the dashboard command path works, deploy telegram-adapter as a single-replica Rust Deployment alongside the orchestrator. Use Tokio, teloxide and an HTTP client. Enable or disable it with a deployment setting; the dashboard and PR workflow should operate independently.
 - [ ] Register one Telegram bot with BotFather. Provide its token to the adapter through a Kubernetes Secret. Permit outbound HTTPS to Telegram and authenticated calls to the orchestrator's internal service. Give the adapter its own credential scoped to the operator commands. Model and Gitea credentials stay with the components that use them.
@@ -71,6 +111,10 @@
 **Checkpoint:** send a correction by Telegram, see the same message in the dashboard, get a PR-ready reply and inspect the resulting commit in Gitea. Replaying the incoming update produces one accepted instruction.
 
 ## 6. Rehearse ten coders and resume after interruption
+
+**6A — Capacity and baseline.** Use a clean rehearsal repository seeded from the original [orders-api](./repos/orders-api/) so earlier merges cannot consume exercises. Preserve the existing lab and its history. Pin one base and ten exercise mappings. Count occupied actor slots before each batch. With ten workers, reserve one for review and account for other resident actors. To test ten simultaneous coders, schedule review after the coding wave or obtain approval for extra capacity. Verify the provider limit and stay within the [$10 demo budget](./docs/environment.md#5-opencode-model-provider--egress-verification).
+
+**6B — Recovery and evidence.** Run the two-coder checkpoint first. Increase concurrency only while memory, provider throttling, remaining spend and worker availability permit. Pause on unresolved delivery, duplicate work or a stale ready label. Record the highest successful concurrency, complete the remaining assignments in batches, and repeat the recovery checks below. Publish a run report under `docs/` with the scoreboard and outstanding human decisions.
 
 - [ ] Create ten assignments and branches against the same base commit. Begin with two active coders and one reviewer; increase the active cap to four and then ten as WSL memory, test time and provider limits allow. Record the actual number running at once.
 - [ ] Capture a small scoreboard: distinct tasks and PRs, latest heads reviewed, age of the oldest unreviewed PR, tasks waiting on a human, duplicate commands and provider throttling.

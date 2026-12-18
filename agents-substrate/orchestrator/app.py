@@ -6,10 +6,12 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from orchestrator.review_a2a import MAX_CORRECTIONS, review_agent_card
 from orchestrator.store import OrchestratorStore
 from orchestrator.substrate_client import GiteaClient, SubstrateActorClient
 from orchestrator.worker import TaskCoordinator
@@ -26,6 +28,7 @@ class OrchestratorApp:
         pod_name: str = "orchestrator",
         gitea_browser_url: str = "http://localhost:13000",
         gitea_org: str = "opencode-lab",
+        a2a_url: str = "http://localhost:18080/a2a",
     ) -> None:
         self.store = store
         self.coordinator = coordinator
@@ -33,6 +36,7 @@ class OrchestratorApp:
         self.pod_name = pod_name
         self.gitea_browser_url = gitea_browser_url.rstrip("/")
         self.gitea_org = gitea_org
+        self.a2a_url = a2a_url.rstrip("/")
         self.boot_count, self.recent_boots = self.store.record_boot(pod_name)
 
     def _enrich_task(self, task: dict) -> dict:
@@ -81,7 +85,16 @@ class OrchestratorApp:
             "task": self._enrich_task(task),
             "commands": commands,
             "messages": messages,
+            "reviews": self.store.correction_history(task_id),
+            "max_corrections": MAX_CORRECTIONS,
         }
+
+    def handle_review(self, task_id: str, body: dict) -> tuple[int, dict]:
+        if not isinstance(body, dict) or "head_sha" not in body or set(body) - {"head_sha", "allow_delegation"}:
+            raise ValueError("Specify the coder head_sha and optional allow_delegation")
+        return 202, self.coordinator.reviews.start_review(
+            task_id, body["head_sha"], allow_delegation=body.get("allow_delegation", False)
+        )
 
     def handle_create_task(self, body: dict) -> tuple[int, dict]:
         bot_id = str(body.get("bot_id") or "").strip()
@@ -164,6 +177,7 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
     cmd_re = re.compile(r"^/api/tasks/(T-\d+)/commands$")
     int_re = re.compile(r"^/api/tasks/(T-\d+)/interrupt$")
     rec_re = re.compile(r"^/api/tasks/(T-\d+)/reconcile$")
+    review_re = re.compile(r"^/api/tasks/(T-\d+)/review$")
     pro_re = re.compile(r"^/api/tasks/(T-\d+)/promote$")
     cmd_get_re = re.compile(r"^/api/commands/(CMD-\d+)$")
 
@@ -186,6 +200,30 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length).decode("utf-8")
             return json.loads(raw) if raw.strip() else {}
 
+        def _a2a(self, command_id: str | None = None) -> None:
+            def problem(status: int, title: str, kind: str) -> None:
+                data = json.dumps({"type": f"https://a2a-protocol.org/errors/{kind}", "status": status, "title": title}).encode()
+                self._send_bytes(status, "application/problem+json", data)
+
+            if self.headers.get("A2A-Version", "1.0") != "1.0":
+                return problem(400, "Unsupported A2A version", "version-not-supported")
+            try:
+                if command_id is None:
+                    if self.headers.get_content_type() not in ("application/a2a+json", "application/json"):
+                        return problem(415, "Expected application/a2a+json", "content-type-not-supported")
+                    if not 0 < int(self.headers.get("Content-Length", "0")) <= 65536:
+                        return problem(400, "Invalid message length", "invalid-request")
+                    result = app.coordinator.reviews.send_message(self._read_json())
+                else:
+                    result = app.coordinator.reviews.get_task(command_id)
+            except KeyError:
+                return problem(404, "Review action not found", "task-not-found")
+            except ValueError:
+                return problem(400, "Invalid or ineligible review action", "invalid-request")
+            except (sqlite3.Error, OSError, RuntimeError):
+                return problem(500, "Review action failed", "internal-error")
+            self._send_bytes(200, "application/a2a+json", json.dumps(result).encode())
+
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
@@ -197,6 +235,12 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                     return
                 if path == "/healthz":
                     self._send_json(*app.handle_get_healthz())
+                    return
+                if path == "/.well-known/agent-card.json":
+                    self._send_json(200, review_agent_card(app.a2a_url))
+                    return
+                if path.startswith("/a2a/tasks/"):
+                    self._a2a(path.removeprefix("/a2a/tasks/"))
                     return
                 if path == "/api/bots":
                     self._send_json(*app.handle_list_bots())
@@ -223,6 +267,9 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
+                if path == "/a2a/message:send":
+                    self._a2a()
+                    return
                 body = self._read_json()
                 if path == "/api/tasks":
                     self._send_json(*app.handle_create_task(body))
@@ -238,6 +285,10 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                 m = rec_re.match(path)
                 if m:
                     self._send_json(*app.handle_reconcile(m.group(1)))
+                    return
+                m = review_re.match(path)
+                if m:
+                    self._send_json(*app.handle_review(m.group(1), body))
                     return
                 m = pro_re.match(path)
                 if m:
@@ -286,6 +337,7 @@ def main() -> None:
         gitea=gitea_client,
         pod_name=pod_name,
         gitea_browser_url=gitea_browser,
+        a2a_url=os.environ.get("A2A_URL", "http://localhost:18080/a2a"),
     )
 
     recovered = coordinator.recover_on_startup()

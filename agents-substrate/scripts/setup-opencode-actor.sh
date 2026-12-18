@@ -81,9 +81,11 @@ printf 'Pinned actor image: %s\n' "${IMAGE_DIGEST}"
 
 # 4. Deploy WorkerPool for OpenCode actors
 printf 'Deploying WorkerPool opencode-coders in %s...\n' "${LAB_NAMESPACE}"
-kubectl apply -f "${LAB_DIR}/manifests/40-opencode-workerpool.yaml"
-kubectl -n "${LAB_NAMESPACE}" wait --for=jsonpath='{.status.readyReplicas}'=2 workerpool/opencode-coders --timeout=3m || \
-  kubectl -n "${LAB_NAMESPACE}" get pods -l workload=opencode-coder
+worker_replicas="$(kubectl apply -f "${LAB_DIR}/manifests/40-opencode-workerpool.yaml" -o jsonpath='{.spec.replicas}')"
+if ! kubectl -n "${LAB_NAMESPACE}" wait --for="jsonpath={.status.readyReplicas}=${worker_replicas}" workerpool/opencode-coders --timeout=3m; then
+  kubectl -n "${LAB_NAMESPACE}" get pods -l ate.dev/worker-pool=opencode-coders
+  exit 1
+fi
 
 # 5. Create atespace and immutable ActorTemplate opencode-coder
 printf 'Creating Substrate atespace %s and actor-template opencode-coder...\n' "${LAB_NAMESPACE}"

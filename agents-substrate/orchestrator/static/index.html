@@ -52,6 +52,7 @@
     textarea { height: auto; min-height: 54px; padding: 8px; resize: vertical; }
     textarea::placeholder { color: var(--taste-muted); }
     button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; cursor: pointer; }
+    button[hidden] { display: none; }
     button:is(:hover, :active):enabled { background: var(--taste-line); }
     button:disabled { color: oklch(48.3% .0041 260); cursor: not-allowed; }
     button.primary {
@@ -105,6 +106,9 @@
     #task-meta { margin-top: 12px; color: var(--taste-ink-soft); }
     .task-facts { gap: 12px 24px; margin-top: 16px; }
     .task-facts .state { margin-right: 4px; }
+    #review-history { margin-top: 16px; max-height: 160px; overflow-y: auto; }
+    .review-entry { border-top: 1px solid var(--taste-line); padding: 8px 2px; }
+    .review-entry button { height: 28px; padding: 0 8px; }
     #chat-box { flex: 1 0 144px; overflow-y: auto; border-block: 1px solid var(--taste-line); }
     .msg { padding: 12px 0; }
     .msg + .msg { border-top: 1px solid var(--taste-line); }
@@ -135,6 +139,13 @@
     form { padding: 24px; }
     form label:not(:first-child) { margin-top: 24px; }
     form p { margin: 8px 0 0; color: var(--taste-muted); }
+    .review-entry p { margin: 4px 0 0; white-space: pre-wrap; }
+    #review-dialog p { margin: 0; color: var(--taste-ink-soft); }
+    #review-dialog label { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+    #allow-delegation { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--taste-accent); }
+    #review-dialog label:has(:disabled) { cursor: not-allowed; color: var(--taste-muted); }
+    #review-dialog #delegation-help { color: var(--taste-muted); }
+    #review-error:not(:empty) { display: block; margin-top: 16px; color: var(--taste-info); }
     form footer { justify-content: flex-end; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--taste-line); }
     @media (max-height: 820px) {
       main { gap: 16px; padding-block: 24px; }
@@ -186,12 +197,16 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M3 3h18v18H3zM6 7v3h3V7zm5 0v3h7V7zm-5 7v3h3v-3zm5 0v3h7v-3z"/></svg>
           <span id="task-name">Tasks</span>
         </h1>
-        <button type="button" class="primary" id="new-task" disabled>
-          <svg viewBox="0 0 12 12" aria-hidden="true"><path fill-rule="evenodd" d="M6 0a6 6 0 1 1 0 12A6 6 0 0 1 6 0M5 3v2H3v2h2v2h2V7h2V5H7V3z"/></svg>
-          New task
-        </button>
+        <div class="row">
+          <button type="button" id="review-task" hidden>Review &amp; fix</button>
+          <button type="button" class="primary" id="new-task" disabled>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path fill-rule="evenodd" d="M6 0a6 6 0 1 1 0 12A6 6 0 0 1 6 0M5 3v2H3v2h2v2h2V7h2V5H7V3z"/></svg>
+            New task
+          </button>
+        </div>
       </div>
       <div id="task-meta">Loading tasks…</div>
+      <div id="review-history" hidden></div>
     </section>
     <section id="chat-box" aria-label="Conversation" tabindex="0" hidden></section>
     <section id="commands" hidden>
@@ -217,6 +232,26 @@
       </div>
     </section>
   </main>
+
+  <dialog id="review-dialog" aria-labelledby="review-heading">
+    <header>
+      <div class="eyebrow">Reviewer → coder</div>
+      <h2 id="review-heading">Review &amp; fix</h2>
+    </header>
+    <form id="review-form">
+      <p id="review-scope"></p>
+      <label for="allow-delegation">
+        <input type="checkbox" id="allow-delegation" aria-describedby="delegation-help" />
+        Allow one independent task
+      </label>
+      <p id="delegation-help"></p>
+      <output id="review-error"></output>
+      <footer class="row">
+        <button type="button" id="cancel-review">Cancel</button>
+        <button type="submit" class="primary" id="start-review">Start review</button>
+      </footer>
+    </form>
+  </dialog>
 
   <dialog id="new-task-modal" aria-labelledby="assignment-heading">
     <header>
@@ -251,6 +286,10 @@
     const queueButton = document.getElementById('queue');
     const interruptSendButton = document.getElementById('interrupt-send');
     const taskDialog = document.getElementById('new-task-modal');
+    const reviewButton = document.getElementById('review-task');
+    const reviewDialog = document.getElementById('review-dialog');
+    const reviewHistory = document.getElementById('review-history');
+    const allowDelegation = document.getElementById('allow-delegation');
 
     document.getElementById('new-task').addEventListener('click', () => openNewTaskModal());
     document.getElementById('cancel-task').addEventListener('click', () => taskDialog.close());
@@ -262,6 +301,53 @@
     queueButton.addEventListener('click', () => sendFollowup('queue'));
     interruptSendButton.addEventListener('click', () => sendFollowup('interrupt_and_send'));
     document.getElementById('stop-turn').addEventListener('click', interruptActive);
+    document.getElementById('cancel-review').addEventListener('click', () => reviewDialog.close());
+    reviewHistory.addEventListener('click', event => {
+      if (event.target.dataset.task) selectTask(event.target.dataset.task);
+    });
+    reviewButton.addEventListener('click', () => {
+      const {head, remaining, bot} = reviewButton.dataset;
+      reviewDialog.dataset.task = selectedTaskId;
+      reviewDialog.dataset.head = head;
+      document.getElementById('review-scope').textContent =
+        `Review ${selectedTaskId} at ${head.slice(0, 8)}. ${bot} can push up to ${remaining} more ` +
+        `correction${remaining === '1' ? '' : 's'} to this branch for automatic review. You approve and merge.`;
+      const available = cachedBots.filter(b => b.available_for_delegation && b.bot_id !== bot).length;
+      allowDelegation.checked = false;
+      allowDelegation.disabled = !available;
+      document.getElementById('delegation-help').textContent = available
+        ? `For this revision only, the reviewer can assign a separate task to another coder on a new branch ` +
+          `from main. ${available} coder${available === 1 ? '' : 's'} available now.`
+        : 'No other coder is available right now. You can still start a review for corrections.';
+      document.getElementById('review-error').textContent = '';
+      reviewDialog.showModal();
+    });
+    document.getElementById('review-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const {task, head} = reviewDialog.dataset;
+      const submit = document.getElementById('start-review');
+      const error = document.getElementById('review-error');
+      const body = {head_sha: head};
+      if (allowDelegation.checked && !allowDelegation.disabled) body.allow_delegation = true;
+      submit.disabled = true;
+      try {
+        const response = await fetch(`/api/tasks/${encodeURIComponent(task)}/review`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          error.textContent = data.error || 'Review could not start.';
+          return;
+        }
+        reviewDialog.close();
+        refreshSelectedTask();
+        refreshSidebar();
+      } catch {
+        error.textContent = 'Could not confirm the review. Check review history before retrying.';
+      } finally {
+        submit.disabled = false;
+      }
+    });
     taskMeta.addEventListener('click', event => {
       if (event.target.id === 'reconcile') reconcileTask(selectedTaskId);
     });
@@ -365,12 +451,42 @@
       }
     }
 
+    function renderReviews(task, reviews, limit) {
+      const ownReviews = reviews.filter(r => r.coder_task_id === task.task_id);
+      const remaining = limit - ownReviews.filter(r => r.correction_command_id).length;
+      reviewButton.hidden = task.profile !== 'coder' || task.status !== 'ready_for_review' ||
+        !task.head_sha || remaining <= 0 ||
+        ownReviews.some(r => r.head_sha === task.head_sha || ['reviewing', 'correcting'].includes(r.status));
+      reviewButton.dataset.bot = task.bot_id;
+      reviewButton.dataset.head = task.head_sha;
+      reviewButton.dataset.remaining = remaining;
+      reviewHistory.hidden = !reviews.length;
+      renderSection(reviewHistory, reviews.slice().reverse().map(r => {
+        const taskLink = (id, label) => id && id !== task.task_id
+          ? `<button type="button" data-task="${esc(id)}">${esc(label)} ${esc(id)}</button>` : '';
+        return `<div class="review-entry">
+          <div class="row">
+            ${taskLink(r.coder_task_id, 'Source')}
+            ${taskLink(r.reviewer_task_id, 'Reviewer')}
+            <code>${esc(r.head_sha.slice(0, 8))}</code>
+            <span class="state ${esc(r.status)}">${esc(r.status).replaceAll('_', ' ')}</span>
+            ${r.allow_delegation && r.status === 'reviewing' ? '<span class="state">Delegation allowed</span>' : ''}
+            ${r.correction_command_id ? `<code>Correction ${esc(r.correction_command_id)}</code>` : ''}
+            ${taskLink(r.delegated_task_id, r.delegated_bot_id)}
+            ${r.delegation_command_id ? `<code>${esc(r.delegation_command_id)} · ${esc(r.delegation_state)}</code>` : ''}
+          </div>
+          ${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
+        </div>`;
+      }).join(''));
+    }
+
     async function refreshSelectedTask() {
       if (!selectedTaskId) return;
       const resp = await fetch(`/api/tasks/${encodeURIComponent(selectedTaskId)}`);
       if (!resp.ok) return;
-      const { task, commands, messages } = await resp.json();
+      const { task, commands, messages, reviews = [], max_corrections = 0 } = await resp.json();
       if (task.task_id !== selectedTaskId) return;
+      renderReviews(task, reviews, max_corrections);
 
       const branchHtml = task.branch_url
         ? `<a href="${esc(task.branch_url)}" target="_blank" rel="noreferrer">${esc(task.branch)}</a>`
@@ -423,6 +539,8 @@
       if (selectedTaskId !== taskId) {
         document.getElementById('task-name').textContent = `Task ${taskId}`;
         renderSection(taskMeta, 'Loading task…');
+        reviewButton.hidden = true;
+        reviewHistory.hidden = true;
         chatBox.hidden = true;
         commandsSection.hidden = true;
         composer.hidden = true;

@@ -11,6 +11,7 @@ import socket
 import ssl
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -254,3 +255,13 @@ class GiteaClient:
             return self.get_branch_sha(repo, branch)
         except Exception:
             return None
+
+    def get_review_diff(self, repo: str, base: str, head: str) -> str:
+        """Read the lab's public Gitea comparison at two immutable commit IDs."""
+        path = f"{self.org}/{urllib.parse.quote(repo, safe='')}/compare/{base}..{head}.diff"
+        limit = 64 * 1024
+        with urllib.request.urlopen(f"{self.base_url}/{path}", timeout=8.0) as resp:
+            diff = resp.read(limit + 1)
+        if len(diff) > limit or not diff.startswith(b"diff --git "):
+            raise ValueError("Review requires a non-empty Gitea diff of at most 64 KiB")
+        return diff.decode("utf-8")

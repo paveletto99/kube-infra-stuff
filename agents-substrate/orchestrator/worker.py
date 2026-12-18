@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Any
 
+from orchestrator.review_a2a import ReviewGateway
 from orchestrator.store import OrchestratorStore
 from orchestrator.substrate_client import TransportUncertainError
 
@@ -127,9 +128,12 @@ class TaskCoordinator:
         self._active_workers: dict[str, threading.Thread] = {}
         self._interrupt_events: dict[str, threading.Event] = {}
         self._stop_all = threading.Event()
+        self.reviews = ReviewGateway(store, gitea_client, self.notify_task)
 
     def recover_on_startup(self) -> list[str]:
         task_ids = self.store.reconcile_after_restart()
+        for command_id in self.store.active_review_commands():
+            self.reviews.advance(command_id)
         for tid in task_ids:
             self.notify_task(tid)
         return task_ids
@@ -240,6 +244,8 @@ class TaskCoordinator:
 
         # Confirmed absent from session history -> safe to retry delivery once
         try:
+            if cmd["kind"] == "correction":
+                self.reviews.check_head(task, self.store.review_for_command(cmd_id)["head_sha"])
             oc_msg_id = self.actor_client.send_prompt(
                 task["actor_name"], session_id, cmd["prompt"], cmd_id
             )
@@ -264,9 +270,12 @@ class TaskCoordinator:
 
     def _run_task_loop(self, task_id: str) -> None:
         while not self._stop_all.is_set():
-            cmd = self.store.next_pending_command(task_id)
-            if cmd is None:
-                return
+            # A handoff arriving as a worker exits must start a new worker.
+            with self._workers_lock:
+                cmd = self.store.next_pending_command(task_id)
+                if cmd is None:
+                    self._active_workers.pop(task_id, None)
+                    return
 
             try:
                 task = self.store.get_task(task_id)
@@ -287,6 +296,8 @@ class TaskCoordinator:
                     if cmd["delivery_state"] != "delivered":
                         return
                 elif cmd["delivery_state"] == "queued":
+                    if cmd["kind"] == "correction":
+                        self.reviews.check_head(task, self.store.review_for_command(cmd["command_id"])["head_sha"])
                     if cmd["kind"] == "interrupt_and_send":
                         try:
                             self.actor_client.interrupt_session(task["actor_name"], session_id)
@@ -335,6 +346,9 @@ class TaskCoordinator:
                     error_detail=str(exc),
                 )
                 self.store.update_task(task_id, status="failed", attention_state="needs_input")
+            finally:
+                if cmd["kind"] in ("review", "correction"):
+                    self.reviews.advance(cmd["command_id"])
 
     def _wait_for_completion(self, task: dict, cmd: dict) -> None:
         task_id = task["task_id"]
@@ -384,8 +398,7 @@ class TaskCoordinator:
 
     def _finalize_settled_command(self, task: dict, cmd: dict, outcome: str, reply_text: str) -> None:
         task_id = task["task_id"]
-        comp = "completed" if outcome != "failed" else "failed"
-        self.store.update_command(cmd["command_id"], completion_state=comp, response_text=reply_text)
+        comp = {"succeeded": "completed", "interrupted": "interrupted"}.get(outcome, "failed")
 
         test_status, test_summary = _infer_test_result(reply_text)
         updates: dict[str, Any] = {}
@@ -403,6 +416,9 @@ class TaskCoordinator:
         if comp == "failed":
             updates["status"] = "failed"
             updates["attention_state"] = "needs_input"
+        elif comp == "interrupted":
+            updates["status"] = "idle"
+            updates["attention_state"] = "none"
         elif _needs_human_input(reply_text):
             updates["status"] = "needs_input"
             updates["attention_state"] = "needs_input"
@@ -414,3 +430,4 @@ class TaskCoordinator:
             updates["attention_state"] = "none"
 
         self.store.update_task(task_id, **updates)
+        self.store.update_command(cmd["command_id"], completion_state=comp, response_text=reply_text)

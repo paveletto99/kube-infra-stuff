@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import tempfile
 import threading
 import time
 import unittest
 
+from orchestrator.app import OrchestratorApp
 from orchestrator.store import OrchestratorStore
-from orchestrator.substrate_client import TransportUncertainError
+from orchestrator.substrate_client import GiteaClient, TransportUncertainError
 from orchestrator.worker import TaskCoordinator
 
 REGISTRY_PATH = (
@@ -21,7 +23,7 @@ REGISTRY_PATH = (
 )
 
 
-class FakeGitea:
+class FakeGitea(GiteaClient):
     def __init__(self) -> None:
         self.branches: dict[tuple[str, str], str] = {
             ("orders-api", "main"): "base0000",
@@ -37,6 +39,9 @@ class FakeGitea:
     def get_branch_sha_or_none(self, repo: str, branch: str) -> str | None:
         return self.branches.get((repo, branch))
 
+    def get_review_diff(self, repo: str, base: str, head: str) -> str:
+        return f"diff --git a/retry.py b/retry.py\n+change from {base} to {head}"
+
 
 class FakeActorClient:
     """Thread-safe fake OpenCode actor server supporting timeouts, interrupts, and multi-bot isolation."""
@@ -50,6 +55,7 @@ class FakeActorClient:
         self.timeout_once_not_delivered: set[str] = set()
         self.fail_history_for_actor: set[str] = set()
         self.block_gate: dict[str, threading.Event] = {}  # actor -> event releasing turn completion
+        self.replies: dict[str, str] = {}
         self._msg_seq = 0
 
     def _next_id(self, prefix: str) -> str:
@@ -107,7 +113,7 @@ class FakeActorClient:
         aid = self._next_id("asst")
         iid = self._next_id("idle")
         self.sessions[session_id].insert(
-            0, {"id": aid, "type": "assistant", "content": [{"type": "text", "text": f"ACK: {text} (3 passed)"}]}
+            0, {"id": aid, "type": "assistant", "content": [{"type": "text", "text": self.replies.get(session_id, f"ACK: {text} (3 passed)")}]}
         )
         self.sessions[session_id].insert(0, {"id": iid, "type": "idle", "outcome": "succeeded"})
 
@@ -145,6 +151,81 @@ class OrchestratorTests(unittest.TestCase):
                 return c
             time.sleep(0.05)
         self.fail(f"command {command_id} stuck at {self.store.get_command(command_id)}")
+
+    def test_reviewer_correction_reuses_coder_session_and_reviews_new_head(self) -> None:
+        task, cmd = self.store.create_task(
+            "coder-01", "prof0000", "Check retry policy", target_repo="orders-api", base_commit="0" * 40
+        )
+        branch = ("orders-api", task["branch"])
+        self.fake_gitea.branches[branch] = "a" * 40
+        self.coord.notify_task(task["task_id"])
+        self._wait_cmd(cmd["command_id"], ("completed",))
+        original = self.store.get_task(task["task_id"])
+        app = OrchestratorApp(self.store, self.coord, self.fake_gitea)
+        self.fake_actors.replies["ses_task-t-002-reviewer"] = json.dumps(
+            {"decision": "request_correction", "summary": "retry.py:5: include the last attempt"}
+        )
+        self.fake_actors.replies["ses_task-t-003-reviewer"] = json.dumps(
+            {"decision": "no_findings", "summary": "Boundary covered"}
+        )
+        gate = threading.Event()
+        self.fake_actors.block_gate[task["actor_name"]] = gate
+        status, review = app.handle_review(task["task_id"], {"head_sha": original["head_sha"]})
+        self.assertEqual(status, 202)
+        self.assertEqual(review["reviewer_task_id"], "T-002")
+        self.assertEqual(self.store.get_task("T-002")["base_commit"], original["head_sha"])
+        self.assertIn("diff --git", self.store.list_commands("T-002")[0]["prompt"])
+        deadline = time.monotonic() + 4
+        while len(self.fake_actors.sent_calls) < 3 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(len(self.fake_actors.sent_calls), 3)
+        actor, correction_id, prompt = self.fake_actors.sent_calls[-1]
+        self.assertEqual(actor, original["actor_name"])
+        self.assertIn("include the last attempt", prompt)
+        self.fake_gitea.branches[branch] = "b" * 40
+        gate.set()
+        while self.coord.active_worker_count() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        _, detail = app.handle_get_task(task["task_id"], sync=False)
+        self.assertEqual([r["status"] for r in detail["reviews"]], ["revised", "no_findings"])
+        self.assertEqual(detail["reviews"][0]["correction_command_id"], correction_id)
+        self.assertEqual(detail["task"]["opencode_session_id"], original["opencode_session_id"])
+        self.assertEqual(detail["task"]["branch"], original["branch"])
+        self.assertEqual(len(self.fake_actors.sent_calls), 4)
+        self.assertEqual(self.fake_actors.interrupted, [])
+
+    def test_reviewer_delegates_to_a_fresh_coder_session_from_main(self) -> None:
+        source, cmd = self.store.create_task(
+            "coder-01", "prof0000", "Check retry policy", target_repo="orders-api", base_commit="0" * 40
+        )
+        self.fake_gitea.branches["orders-api", source["branch"]] = "a" * 40
+        self.fake_gitea.branches["orders-api", "main"] = "b" * 40
+        self.coord.notify_task(source["task_id"])
+        self._wait_cmd(cmd["command_id"], ("completed",))
+        original = self.store.get_task(source["task_id"])
+        self.fake_actors.replies["ses_task-t-002-reviewer"] = json.dumps(
+            {"decision": "delegate_task", "summary": "T-002: Implement timeout conversion with tests"}
+        )
+        app = OrchestratorApp(self.store, self.coord, self.fake_gitea)
+        app.handle_review(source["task_id"], {"head_sha": original["head_sha"], "allow_delegation": True})
+        deadline = time.monotonic() + 4
+        while self.coord.active_worker_count() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        _, detail = app.handle_get_task(source["task_id"], sync=False)
+        self.assertEqual(detail["task"]["opencode_session_id"], original["opencode_session_id"])
+        self.assertEqual(len(detail["commands"]), 1)
+        review = detail["reviews"][0]
+        self.assertEqual(review["delegation_state"], "completed")
+        delegated = self.store.get_task(review["delegated_task_id"])
+        self.assertEqual(delegated["bot_id"], "coder-02")
+        self.assertEqual(delegated["target_repo"], "orders-api")
+        self.assertEqual(delegated["base_commit"], "b" * 40)
+        for key in ("opencode_session_id", "actor_name", "branch"):
+            self.assertTrue(delegated[key])
+            self.assertNotEqual(delegated[key], original[key])
+        self.assertEqual(len(self.fake_actors.sent_calls), 3)
+        self.assertIn("Implement timeout conversion", self.fake_actors.sent_calls[-1][2])
+        self.assertIn(delegated["branch"], self.fake_actors.sent_calls[-1][2])
 
     def test_fifo_queue_and_cross_bot_isolation(self) -> None:
         gate_b = threading.Event()
