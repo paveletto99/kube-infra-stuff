@@ -56,7 +56,7 @@ spec:
       serviceAccountName: orchestrator
       containers:
         - name: orchestrator
-          image: localhost:5000/opencode-orchestrator:v0.3.0
+          image: localhost:5000/opencode-orchestrator:v0.4.0
           imagePullPolicy: Always
           ports:
             - name: http
@@ -91,6 +91,25 @@ spec:
               value: http://gitea.opencode-lab.svc.cluster.local:3000
             - name: GITEA_BROWSER_URL
               value: http://localhost:13000
+            - name: GITEA_PUBLISHER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-coder-credentials
+                  key: token
+            - name: GITEA_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-review-hook
+                  key: secret
+                  optional: true
+            - name: GITEA_OPERATOR_IDS
+              valueFrom:
+                configMapKeyRef:
+                  name: gitea-review-operators
+                  key: user-ids
+                  optional: true
+            - name: PR_AUTO_PUBLISH
+              value: "1"
             - name: GITEA_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:

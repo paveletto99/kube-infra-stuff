@@ -2,11 +2,11 @@
 
 **Demo goal.** From Debian on WSL2, supervise ten named OpenCode coders working against one Gitea repository. Send a follow-up to an individual bot from a dashboard or Telegram. One independent reviewer posts a first pass on each PR. The operator works through the reviewed changes in Gitea and makes the merge decisions.
 
-**Status.** Phases 1–3 and [independent reviewer delegation](./docs/reviewer-corrections.md) have been verified on `opencode-lab`. The [worker pool](./manifests/40-opencode-workerpool.yaml) reached 10/10 ready. Gitea PR automation, Telegram delivery and the ten-task rehearsal remain open. See [environment and limits](./docs/environment.md).
+**Status.** Phases 1–3 and [independent reviewer delegation](./docs/reviewer-corrections.md) have been verified on `opencode-lab`. The [worker pool](./manifests/40-opencode-workerpool.yaml) reached 10/10 ready. [Phase 4 live evidence and operating instructions](./docs/gitea-pr-review.md) cover PR publication, review and correction. The human merge checkpoint, Telegram delivery and ten-task rehearsal remain open. See [environment and limits](./docs/environment.md).
 
 ## Delivery plan
 
-**Start with 4A.** Give the operator a way to publish one selected coder task to Gitea. Prove that retrying after a restart finds the same PR before enabling automatic publication. Keep approval and merge with the operator throughout.
+**Phase 4D: pending a future human merge.** The operator chose to keep PRs #1–#3 closed. None merged, and their source branches are gone. For a future pair of reviewed PRs, have the operator merge one, then run the [checkpoint](./scripts/verify-phase4-checkpoint.py) with `--integration` for the next open task against the updated `main`.
 
 | Order | Deliverable | Evidence required to move on |
 |---|---|---|
@@ -56,28 +56,29 @@ Track the existing checkboxes below as the acceptance criteria. Record the repos
 
 ### 4A. Publish one PR per task
 
-- [ ] Persist the `TASKS.md` exercise ID separately from the orchestrator task ID. Map the exercise to its expected module, test file and [acceptance case](./repos/orders-api/acceptance/test_acceptance.py). For older tasks require an explicit mapping. The verified examples are task `T-005` → exercise `T-007` and task `T-010` → exercise `T-006`. Block publication on a missing mapping, unexpected branch or out-of-scope diff.
-- [ ] Extend [GiteaClient](./orchestrator/substrate_client.py) and the [store](./orchestrator/store.py) to find a PR by repository, exact head branch and base `main`. Reuse `pr_number` and `pr_url`. Serialize creation per task. After a timeout, look up the remote PR before retrying. Surface ambiguous, closed or merged matches for operator action.
-- [ ] Add a publish action to the [operator API](./orchestrator/app.py) and [dashboard](./orchestrator/static/index.html). Test concurrent requests and a crash after Gitea creates a PR but before SQLite records it. Pilot only explicitly selected heads after rechecking their SHAs. Then enable publication for newly completed coder tasks via the [worker](./orchestrator/worker.py). Leave historical branches alone.
-- [ ] Verify the two pilot tasks each retain one PR across retries and corrections. Keep branches independent unless a known dependency requires a stacked PR.
+- [x] Persist the `TASKS.md` exercise ID separately from the orchestrator task ID. Map the exercise to its expected module, test file and [acceptance case](./repos/orders-api/acceptance/test_acceptance.py). For older tasks require an explicit mapping. The verified examples are task `T-005` → exercise `T-007` and task `T-010` → exercise `T-006`. Block publication on a missing mapping, unexpected branch or out-of-scope diff.
+- [x] Extend [GiteaClient](./orchestrator/substrate_client.py) and the [store](./orchestrator/store.py) to find a PR by repository, exact head branch and base `main`. Reuse `pr_number` and `pr_url`. Serialize creation per task. After a timeout, look up the remote PR before retrying. Surface ambiguous, closed or merged matches for operator action.
+- [x] Add a publish action to the [operator API](./orchestrator/app.py) and [dashboard](./orchestrator/static/index.html). Test concurrent requests and a crash after Gitea creates a PR but before SQLite records it. Pilot only explicitly selected heads after rechecking their SHAs. Then enable publication for newly completed coder tasks via the [worker](./orchestrator/worker.py). Leave historical branches alone.
+- [x] Verify one PR per task across retries and corrections. Both pilots retained their PR numbers after retry and rollout; the controlled correction kept PR #3. Keep branches independent unless a known dependency requires a stacked PR.
 
 ### 4B. Receive and reconcile revisions
 
-- [ ] Verify delivery identifiers, event names, payloads and comment-review support against the pinned Gitea 28.4.0 instance. Register a signed in-cluster webhook for PR creation, new commits and comments on configured repositories. Verify the signature before creating work. Persist the delivery ID and pending work together before acknowledging.
-- [ ] Reuse the `reviews` key `(repo, pr_number, head_sha)` for PR review state. Keep operator consent in `correction_reviews` separate. A webhook can queue a read-only review; only an explicit operator action can authorize A2A corrections or independent delegation. Test duplicate, out-of-order and missed deliveries with the same reconciliation path used at startup.
-- [ ] Start with one active review slot. On a new push clear the ready label, supersede pending work for older heads and queue the latest revision. At startup compare open PRs with local records to recover missed updates.
+- [x] Verify delivery identifiers, event names, payloads and comment-review support against the pinned Gitea 28.4.0 instance. Register a signed in-cluster webhook for PR creation, new commits and comments on configured repositories. Verify the signature before creating work. Persist the delivery ID and pending work together before acknowledging.
+- [x] Reuse the `reviews` key `(repo, pr_number, head_sha)` for PR review state. Keep operator consent in `correction_reviews` separate. A webhook can queue a read-only review; only an explicit operator action can authorize A2A corrections or independent delegation. Test duplicate, out-of-order and missed deliveries with the same reconciliation path used at startup.
+- [x] Start with one active review slot. On a new push clear the ready label, supersede pending work for older heads and queue the latest revision. At startup compare open PRs with local records to recover missed updates.
 
 ### 4C. Review the current commit
 
-- [ ] Run unit tests and the mapped acceptance case in an isolated checkout of the exact head. Use trusted acceptance tests and record the tested SHA and result separately from the coder's report. Keep missing or failed checks visible.
-- [ ] Give a fresh read-only reviewer session the criteria, exact diff, relevant context and observed CI results for each revision. Have the orchestrator post a `COMMENT` review with a summary and actionable line comments tied to the reviewed SHA. Store the returned review ID and reconcile uncertain submissions before retrying.
-- [ ] Re-read the PR head before posting or applying `ready-for-human`. Require passing checks and no unresolved findings for that label. Test a push during review and a restart after Gitea accepts the comment.
+- [x] Run unit tests and the mapped acceptance case in an isolated checkout of the exact head. Use trusted acceptance tests and record the tested SHA and result separately from the coder's report. Keep missing or failed checks visible.
+- [x] Give a fresh read-only reviewer session the criteria, exact diff, relevant context and observed CI results for each revision. Have the orchestrator post a `COMMENT` review with a summary and actionable line comments tied to the reviewed SHA. Store the returned review ID and reconcile uncertain submissions before retrying.
+- [x] Re-read the PR head before posting or applying `ready-for-human`. Require passing checks and no unresolved findings for that label. Test a push during review and a restart after Gitea accepts the comment.
 
 ### 4D. Close the loop with the operator
 
-- [ ] Use the [pagination exercise](./scripts/verify-faulty-boundary.sh) on a dedicated test branch. Route an authorized human mention by PR and comment ID through the existing FIFO queue. Replay the mention and ignore bot comments. Confirm the same coder session updates the same PR and the corrected revision passes the exact-multiple boundary case.
-- [ ] Add a repeatable Phase 4 checkpoint under `scripts/`. Capture old and new heads, review IDs, command ID, label transitions and the next candidate's integration result. Stop for the operator's merge decision. Mark the merged task complete so an idle coder can be reassigned without losing its history.
-- [ ] In Gitea, filter open PRs by `ready-for-human` and sort oldest first. Confirm the operator can identify the reviewed revision and inspect its checks before approving.
+- [x] Use the [pagination exercise](./scripts/verify-faulty-boundary.sh) on a dedicated test branch. Route an authorized human mention by PR and comment ID through the existing FIFO queue. Replay the mention and ignore bot comments. Confirm the same coder session updates the same PR and the corrected revision passes the exact-multiple boundary case.
+- [x] Add a repeatable [Phase 4 checkpoint](./scripts/verify-phase4-checkpoint.py). Capture old and new heads, review IDs, command ID, label transitions and the next candidate's integration result. Stop for the operator's merge decision. Mark the merged task complete so an idle coder can be reassigned without losing its history. *(Merged-task handling tested with simulated Gitea state.)*
+- [x] In Gitea, filter open PRs by `ready-for-human` and sort oldest first. Confirm the operator can identify the reviewed revision and inspect its checks before approving.
+- [x] Distinguish closed, unmerged PRs from merged tasks when Gitea replaces deleted branches with archived pull refs. Preserve historical checks and reviews. Verified against metadata from all three PRs in a temporary store.
 - [ ] Have the human merge one PR and run the integration checks for the next candidate against the updated main. Treat a merge queue as a separate experiment. Verify the pinned Gitea release and required merge-group CI support before enabling it.
 
 **Checkpoint:** a human can review every PR from Gitea, identify the planted defect, steer the author and see a fresh review on the corrected commit.

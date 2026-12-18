@@ -227,10 +227,12 @@ class GiteaClient:
         base_url: str = "http://gitea.opencode-lab.svc.cluster.local:3000",
         org: str = "opencode-lab",
         token: str = "",
+        publisher_token: str = "",
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.org = org
         self.token = token
+        self.publisher_token = publisher_token
 
     def is_healthy(self) -> bool:
         try:
@@ -239,16 +241,101 @@ class GiteaClient:
         except Exception:
             return False
 
-    def _get_json(self, path: str) -> dict | list:
-        req = urllib.request.Request(f"{self.base_url}{path}")
+    def _request_json(self, path: str, method: str = "GET", body: dict | None = None):
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=json.dumps(body).encode() if body is not None else None, method=method
+        )
+        if body is not None:
+            req.add_header("Content-Type", "application/json")
         if self.token:
             req.add_header("Authorization", f"token {self.token}")
         with urllib.request.urlopen(req, timeout=8.0) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read() or b"null")
+
+    def _repo_path(self, repo: str) -> str:
+        return f"/api/v1/repos/{self.org}/{urllib.parse.quote(repo, safe='')}"
+
+    def _pages(self, path: str) -> list[dict]:
+        rows = []
+        separator = "&" if "?" in path else "?"
+        for page in range(1, 101):
+            items = self._request_json(f"{path}{separator}limit=30&page={page}")
+            if not isinstance(items, list):
+                raise TypeError("Unexpected Gitea list response")
+            if not items:
+                return rows
+            rows.extend(items)
+        raise ValueError("Gitea pagination limit reached; check repository size")
 
     def get_branch_sha(self, repo: str, branch: str = "main") -> str:
-        data = self._get_json(f"/api/v1/repos/{self.org}/{repo}/branches/{branch}")
+        data = self._request_json(f"{self._repo_path(repo)}/branches/{urllib.parse.quote(branch)}")
         return str(data["commit"]["id"])
+
+    @staticmethod
+    def pull_head_branch(pr: dict) -> str:
+        """Gitea retains the deleted branch name in head.label on archived PRs."""
+        head = pr["head"]
+        if pr["state"] == "closed" and head["ref"] == f"refs/pull/{pr['number']}/head":
+            return head.get("label") or ""
+        return head["ref"]
+
+    def matching_pulls(self, repo: str, branch: str) -> list[dict]:
+        """Include closed PRs to avoid silently reopening a finished assignment."""
+        rows = self._pages(f"{self._repo_path(repo)}/pulls?state=all&base_branch=main")
+        return [
+            pr for pr in rows
+            if pr["base"]["ref"] == "main" and self.pull_head_branch(pr) == branch
+            and (pr["head"].get("repo") or {}).get("full_name") == f"{self.org}/{repo}"
+        ]
+
+    def create_pull(self, repo: str, branch: str, title: str, body: str) -> dict:
+        # Use the existing coder identity so the human operator can approve the PR.
+        if not self.publisher_token:
+            raise ValueError("Missing Gitea PR publisher configuration")
+        publisher = GiteaClient(self.base_url, self.org, self.publisher_token)
+        return publisher._request_json(
+            f"{self._repo_path(repo)}/pulls", "POST", {"head": branch, "base": "main", "title": title, "body": body}
+        )
+
+    def get_pull(self, repo: str, number: int) -> dict:
+        return self._request_json(f"{self._repo_path(repo)}/pulls/{number}")
+
+    def list_pull_reviews(self, repo: str, number: int) -> list[dict]:
+        return self._pages(f"{self._repo_path(repo)}/pulls/{number}/reviews")
+
+    def post_pull_review(self, repo: str, number: int, body: dict) -> dict:
+        """This integration can submit comment reviews only."""
+        if body.get("event") != "COMMENT":
+            raise ValueError("Only COMMENT reviews are allowed")
+        return self._request_json(f"{self._repo_path(repo)}/pulls/{number}/reviews", "POST", body)
+
+    def set_ready_label(self, repo: str, number: int, ready: bool) -> None:
+        """Modify only the lab readiness label; preserve operator labels."""
+        path = self._repo_path(repo)
+        name = "ready-for-human"
+        label = next((row for row in self._pages(f"{path}/labels") if row["name"] == name), None)
+        if ready:
+            if not label:
+                label = self._request_json(f"{path}/labels", "POST", {"name": name, "color": "#00875a"})
+            self._request_json(f"{path}/issues/{number}/labels", "POST", {"labels": [label["id"]]})
+        elif label:
+            self._request_json(f"{path}/issues/{number}/labels/{label['id']}", "DELETE")
+
+    def ensure_review_hook(self, repo: str, url: str, secret: str) -> None:
+        """Register one signed hook for the configured internal receiver."""
+        path = f"{self._repo_path(repo)}/hooks"
+        events = ["pull_request", "pull_request_sync", "pull_request_comment", "issue_comment", "push"]
+        for hook in self._pages(path):
+            if hook["config"].get("url") == url:
+                if not hook["active"] or not set(events).issubset(hook["events"]):
+                    raise ValueError("Existing Gitea review hook requires operator attention")
+                return
+        self._request_json(
+            path, "POST", {
+                "type": "gitea", "active": True, "events": events,
+                "config": {"url": url, "content_type": "json", "secret": secret},
+            },
+        )
 
     def get_branch_sha_or_none(self, repo: str, branch: str) -> str | None:
         try:

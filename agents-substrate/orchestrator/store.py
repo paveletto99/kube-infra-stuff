@@ -12,6 +12,8 @@ from typing import Iterator
 
 import yaml
 
+from orchestrator.exercises import exercise_paths
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -138,6 +140,17 @@ class OrchestratorStore:
                     UNIQUE(repo, pr_number, head_sha)
                 );
 
+                CREATE TABLE IF NOT EXISTS gitea_deliveries (
+                    delivery_id TEXT PRIMARY KEY,
+                    repo TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    pr_number INTEGER,
+                    comment_id INTEGER,
+                    mention TEXT,
+                    received_at TEXT NOT NULL,
+                    processed_at TEXT
+                );
+
                 CREATE TABLE IF NOT EXISTS correction_reviews (
                     coder_task_id TEXT NOT NULL REFERENCES tasks(task_id),
                     head_sha TEXT NOT NULL,
@@ -165,6 +178,15 @@ class OrchestratorStore:
                     LEFT JOIN tasks t ON t.task_id = c.task_id;
                 """
             )
+            # Upgrade the existing PVC in place. Historical tasks have no implicit exercise or publication.
+            for table, columns in {
+                "tasks": ("exercise_id TEXT", "publish_head TEXT", "pr_error TEXT"),
+                "reviews": ("check_status TEXT", "check_summary TEXT", "review_command_id TEXT", "operator_command_id TEXT"),
+            }.items():
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+                for column in columns:
+                    if column.split()[0] not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
     def record_boot(self, pod_name: str) -> tuple[int, list[dict]]:
         now = utc_now()
@@ -217,6 +239,7 @@ class OrchestratorStore:
         review_for: str | None = None,
         previous_correction_id: str | None = None,
         allow_delegation: bool = False,
+        exercise_id: str | None = None,
     ) -> tuple[dict, dict]:
         if bot_id not in self.bots:
             raise ValueError(f"unknown bot_id: {bot_id}")
@@ -226,6 +249,10 @@ class OrchestratorStore:
             raise ValueError("prompt must not be empty")
 
         bot = self.bots[bot_id]
+        if exercise_id is not None:
+            exercise_paths(exercise_id)
+            if bot.profile != "coder" or target_repo != "orders-api":
+                raise ValueError("Exercise mapping requires an orders-api coder")
         if bot.requires_repo and not target_repo:
             raise ValueError(f"bot {bot_id} requires target_repo")
         if target_repo and not base_commit:
@@ -273,6 +300,13 @@ class OrchestratorStore:
                 target_repo, base_commit, now, promoted_from_task_id,
             )
             task_id = task["task_id"]
+            if exercise_id:
+                conn.execute("UPDATE tasks SET exercise_id = ? WHERE task_id = ?", (exercise_id, task_id))
+                task["exercise_id"] = exercise_id
+                prompt = (
+                    f"Assigned TASKS.md exercise: {exercise_id}. Keep branch {task['branch']}; "
+                    "its number is independent of the exercise. Push only this branch.\n" + prompt
+                )
             cmd = self._insert_command_locked(
                 conn,
                 task_id=task_id,
@@ -438,7 +472,7 @@ class OrchestratorStore:
     def _available_coders(self, conn: sqlite3.Connection) -> list[str]:
         """Prefer unused coders, then idle coders; a pending follow-up can belong to any older task."""
         busy = dict(conn.execute(
-            """SELECT bot_id, MAX(status != 'idle' OR attention_state != 'none' OR task_id IN (
+            """SELECT bot_id, MAX(status NOT IN ('idle', 'merged') OR attention_state != 'none' OR task_id IN (
                    SELECT task_id FROM commands WHERE completion_state IN ('pending', 'running', 'unresolved')
                )) FROM tasks GROUP BY bot_id"""
         ))
@@ -455,6 +489,9 @@ class OrchestratorStore:
             "head_sha",
             "pr_number",
             "pr_url",
+            "pr_error",
+            "publish_head",
+            "exercise_id",
             "last_test_status",
             "last_test_summary",
         }
@@ -701,6 +738,9 @@ class OrchestratorStore:
                 now,
             )
             # Task and exercise IDs share the T- prefix. Keep review provenance in history only.
+            if exercise and source["target_repo"] == "orders-api":
+                exercise_paths(exercise)
+                conn.execute("UPDATE tasks SET exercise_id = ? WHERE task_id = ?", (exercise, task["task_id"]))
             scope = f"Assigned TASKS.md exercise: {exercise}.\n" if exercise else ""
             prompt = (
                 f"{scope}Read TASKS.md and verify the assignment below. Work only on the assigned module "
@@ -719,6 +759,125 @@ class OrchestratorStore:
                 (summary, review_id),
             )
             return cmd
+
+    def reconcile_pr_status(self, task_id: str, status: str) -> None:
+        """Reflect PR closure or reopening without overriding an in-flight turn or delivery error."""
+        if status not in ("closed", "merged", "ready_for_review"):
+            raise ValueError("Invalid PR task status")
+        attention = "ready_for_review" if status == "ready_for_review" else "none"
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE tasks SET status=?, attention_state=?, pr_error=NULL, updated_at=?
+                   WHERE task_id=? AND pr_number IS NOT NULL AND status IN ('ready_for_review','closed','idle')
+                     AND (status<>? OR pr_error IS NOT NULL)
+                     AND NOT EXISTS (SELECT 1 FROM commands WHERE task_id=tasks.task_id
+                                     AND completion_state IN ('pending','running','unresolved'))""",
+                (status, attention, utc_now(), task_id, status),
+            )
+
+    def pr_history(self, task_id: str) -> list[dict]:
+        """Return independent checks and PR reviews in revision discovery order."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """SELECT r.* FROM reviews r JOIN tasks t
+                   ON t.target_repo=r.repo AND t.pr_number=r.pr_number WHERE t.task_id=? ORDER BY r.id""",
+                (task_id,),
+            )
+            return [dict(row) for row in rows]
+
+    def queue_pr_revision(self, repo: str, number: int, head: str) -> dict:
+        """Keep completed review evidence when a previous revision becomes current again."""
+        now = utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE reviews SET status='superseded', updated_at=?
+                   WHERE repo=? AND pr_number=? AND head_sha<>? AND status<>'superseded'""",
+                (now, repo, number, head),
+            )
+            conn.execute(
+                """INSERT INTO reviews(repo,pr_number,head_sha,status,created_at,updated_at)
+                   VALUES (?,?,?,'awaiting_checks',?,?)
+                   ON CONFLICT(repo,pr_number,head_sha) DO UPDATE SET status=CASE
+                     WHEN review_command_id IS NOT NULL THEN 'reviewing'
+                     WHEN check_status IS NOT NULL THEN 'queued' ELSE 'awaiting_checks' END,
+                     updated_at=excluded.updated_at WHERE status='superseded'""",
+                (repo, number, head, now, now),
+            )
+            return dict(conn.execute(
+                "SELECT * FROM reviews WHERE repo=? AND pr_number=? AND head_sha=?", (repo, number, head)
+            ).fetchone())
+
+    def record_pr_checks(self, revision: dict, status: str, summary: str) -> None:
+        """The first accepted check report fixes the evidence for this immutable revision."""
+        with self._conn() as conn:
+            changed = conn.execute(
+                """UPDATE reviews SET check_status=?, check_summary=?, status='queued', updated_at=?
+                   WHERE id=? AND status='awaiting_checks'""",
+                (status, summary, utc_now(), revision["id"]),
+            )
+            if not changed.rowcount and (revision["check_status"], revision["check_summary"]) != (status, summary):
+                raise ValueError("Checks already recorded or revision superseded")
+
+    def start_pr_reviewer(self, revision: dict, profile_commit: str, prompt: str) -> str | None:
+        """Reserve the single PR review slot and queue an ordinary read-only turn atomically."""
+        now = utc_now()
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(
+                """SELECT 1 FROM reviews r JOIN commands c ON r.review_command_id=c.command_id
+                   WHERE c.completion_state IN ('pending','running','unresolved')"""
+            ).fetchone():
+                return None
+            if not conn.execute("SELECT 1 FROM reviews WHERE id=? AND status='queued'", (revision["id"],)).fetchone():
+                return None
+            task = self._insert_task_locked(
+                conn, self.bots["reviewer"], profile_commit,
+                f"PR #{revision['pr_number']} at {revision['head_sha'][:8]}",
+                revision["repo"], revision["head_sha"], now,
+            )
+            cmd = self._insert_command_locked(conn, task["task_id"], "pr_review", prompt, None, now)
+            conn.execute(
+                "UPDATE reviews SET review_command_id=?, status='reviewing', updated_at=? WHERE id=?",
+                (cmd["command_id"], now, revision["id"]),
+            )
+            return task["task_id"]
+
+    def save_gitea_delivery(
+        self, delivery: str, repo: str, event: str, number: int | None, comment_id: int | None, mention: str | None
+    ) -> None:
+        """Persist pending webhook work before acknowledging a signed delivery."""
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO gitea_deliveries
+                   (delivery_id,repo,event,pr_number,comment_id,mention,received_at) VALUES (?,?,?,?,?,?,?)""",
+                (delivery, repo, event, number, comment_id, mention, utc_now()),
+            )
+
+    def pending_gitea_deliveries(self) -> list[dict]:
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM gitea_deliveries WHERE processed_at IS NULL ORDER BY rowid"
+            )]
+
+    def finish_gitea_delivery(self, delivery: dict, task_id: str | None = None, head: str | None = None) -> None:
+        """Store a human follow-up in the same transaction that acknowledges its delivery."""
+        now = utc_now()
+        with self._conn() as conn:
+            changed = conn.execute(
+                """UPDATE gitea_deliveries SET processed_at=?, mention=NULL
+                   WHERE delivery_id=? AND processed_at IS NULL""", (now, delivery["delivery_id"])
+            )
+            if changed.rowcount and task_id and head:
+                key = f"gitea:{delivery['repo']}:{delivery['pr_number']}:{delivery['comment_id']}"
+                if conn.execute("SELECT 1 FROM commands WHERE idempotency_key=?", (key,)).fetchone():
+                    return
+                cmd = self._insert_command_locked(conn, task_id, "followup", delivery["mention"], key, now)
+                conn.execute(
+                    """UPDATE reviews SET operator_command_id=?, updated_at=?,
+                       status=CASE WHEN status='ready' THEN 'changes_requested' ELSE status END
+                       WHERE repo=? AND pr_number=? AND head_sha=?""",
+                    (cmd["command_id"], now, delivery["repo"], delivery["pr_number"], head),
+                )
 
     def record_review(
         self,

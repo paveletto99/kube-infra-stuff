@@ -7,10 +7,13 @@ import os
 import pathlib
 import re
 import sqlite3
+import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from orchestrator.exercises import EXERCISES
+from orchestrator.pr_review import PullRequestInbox
 from orchestrator.review_a2a import MAX_CORRECTIONS, review_agent_card
 from orchestrator.store import OrchestratorStore
 from orchestrator.substrate_client import GiteaClient, SubstrateActorClient
@@ -29,6 +32,8 @@ class OrchestratorApp:
         gitea_browser_url: str = "http://localhost:13000",
         gitea_org: str = "opencode-lab",
         a2a_url: str = "http://localhost:18080/a2a",
+        webhook_secret: str = "",
+        operators: set[int] | None = None,
     ) -> None:
         self.store = store
         self.coordinator = coordinator
@@ -37,6 +42,10 @@ class OrchestratorApp:
         self.gitea_browser_url = gitea_browser_url.rstrip("/")
         self.gitea_org = gitea_org
         self.a2a_url = a2a_url.rstrip("/")
+        self.inbox = PullRequestInbox(
+            store, gitea, coordinator.notify_task, browser_url=self.gitea_browser_url,
+            webhook_secret=webhook_secret.encode(), operators=operators, wake=coordinator.pr_wake,
+        )
         self.boot_count, self.recent_boots = self.store.record_boot(pod_name)
 
     def _enrich_task(self, task: dict) -> dict:
@@ -58,6 +67,7 @@ class OrchestratorApp:
             "recent_boots": self.recent_boots,
             "gitea_reachable": self.gitea.is_healthy(),
             "active_workers": self.coordinator.active_worker_count(),
+            "gitea_hook_registered": self.inbox.hook_registered,
         }
 
     def handle_list_bots(self) -> tuple[int, dict]:
@@ -73,21 +83,41 @@ class OrchestratorApp:
 
     def handle_list_tasks(self) -> tuple[int, dict]:
         tasks = [self._enrich_task(t) for t in self.store.list_tasks()]
-        return 200, {"tasks": tasks}
+        return 200, {"tasks": tasks, "exercises": EXERCISES, "auto_publish": self.coordinator.auto_publish is True}
 
     def handle_get_task(self, task_id: str, sync: bool = True) -> tuple[int, dict]:
         task = self.store.get_task(task_id)
+        commands = self.store.list_commands(task_id)
+        # The worker mirrors the final response before completing a PR review. Polling
+        # a suspended actor for that response would reclaim a worker slot.
+        if commands and commands[-1]["kind"] == "pr_review" and commands[-1]["completion_state"] == "completed":
+            sync = False
         messages = (
             self.coordinator.sync_task_history(task_id) if sync else self.store.list_messages(task_id)
         )
-        commands = self.store.list_commands(task_id)
         return 200, {
             "task": self._enrich_task(task),
             "commands": commands,
             "messages": messages,
             "reviews": self.store.correction_history(task_id),
+            "pr_reviews": self.store.pr_history(task_id),
             "max_corrections": MAX_CORRECTIONS,
         }
+
+    def handle_publish(self, task_id: str, body: dict) -> tuple[int, dict]:
+        if not isinstance(body, dict) or set(body) != {"head_sha", "exercise_id"}:
+            raise ValueError("Publication requires head_sha and exercise_id")
+        try:
+            task = self.inbox.publish(task_id, body["head_sha"], body["exercise_id"])
+        except OSError:
+            return 503, {"error": "Could not confirm Gitea publication. Check the task before retrying."}
+        return 200, {"task": self._enrich_task(task)}
+
+    def handle_checks(self, task_id: str, body: dict) -> tuple[int, dict]:
+        if not isinstance(body, dict) or set(body) != {"head_sha", "status", "summary"}:
+            raise ValueError("Independent checks require head_sha, status and summary")
+        self.inbox.record_checks(task_id, body["head_sha"], body["status"], body["summary"])
+        return 202, {"task_id": task_id, "head_sha": body["head_sha"]}
 
     def handle_review(self, task_id: str, body: dict) -> tuple[int, dict]:
         if not isinstance(body, dict) or "head_sha" not in body or set(body) - {"head_sha", "allow_delegation"}:
@@ -119,6 +149,7 @@ class OrchestratorApp:
             base_commit=str(base_commit) if base_commit else None,
             promoted_from_task_id=body.get("promoted_from_task_id"),
             idempotency_key=str(idempotency_key) if idempotency_key else None,
+            exercise_id=body.get("exercise_id"),
         )
         self.coordinator.notify_task(task["task_id"])
         return 202, {"task": self._enrich_task(task), "command": cmd}
@@ -178,6 +209,8 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
     int_re = re.compile(r"^/api/tasks/(T-\d+)/interrupt$")
     rec_re = re.compile(r"^/api/tasks/(T-\d+)/reconcile$")
     review_re = re.compile(r"^/api/tasks/(T-\d+)/review$")
+    publish_re = re.compile(r"^/api/tasks/(T-\d+)/publish$")
+    checks_re = re.compile(r"^/api/tasks/(T-\d+)/checks$")
     pro_re = re.compile(r"^/api/tasks/(T-\d+)/promote$")
     cmd_get_re = re.compile(r"^/api/commands/(CMD-\d+)$")
 
@@ -267,12 +300,49 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
+                if path == "/hooks/gitea":
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 2 * 1024 * 1024:
+                        self._send_json(413, {"error": "Invalid webhook size"})
+                        return
+                    try:
+                        app.inbox.receive(
+                            self.headers.get("X-Gitea-Delivery", ""),
+                            self.headers.get("X-Gitea-Event-Type") or self.headers.get("X-Gitea-Event", ""),
+                            self.headers.get("X-Gitea-Signature", ""),
+                            self.rfile.read(length),
+                        )
+                    except PermissionError:
+                        self._send_json(403, {"error": "Gitea delivery rejected"})
+                        return
+                    except (ValueError, TypeError, AttributeError, KeyError):
+                        self._send_json(400, {"error": "Invalid Gitea delivery"})
+                        return
+                    self._send_json(202, {"accepted": True})
+                    return
                 if path == "/a2a/message:send":
                     self._a2a()
+                    return
+                if checks_re.match(path) and (self.client_address[0] != "127.0.0.1" or self.headers.get("Origin")):
+                    self._send_json(403, {"error": "Use the local check runner via loopback port forwarding"})
+                    return
+                if (checks_re.match(path) or publish_re.match(path)) and (
+                    self.headers.get_content_type() != "application/json"
+                    or not 0 < int(self.headers.get("Content-Length", "0")) <= 8192
+                ):
+                    self._send_json(400, {"error": "Expected a bounded JSON report or publication request"})
                     return
                 body = self._read_json()
                 if path == "/api/tasks":
                     self._send_json(*app.handle_create_task(body))
+                    return
+                m = publish_re.match(path)
+                if m:
+                    self._send_json(*app.handle_publish(m.group(1), body))
+                    return
+                m = checks_re.match(path)
+                if m:
+                    self._send_json(*app.handle_checks(m.group(1), body))
                     return
                 m = cmd_re.match(path)
                 if m:
@@ -302,8 +372,8 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
 
-        def log_message(self, fmt: str, *args) -> None:
-            print(f"[orchestrator] {self.address_string()} - {fmt % args}", flush=True)
+        def log_message(self, format: str, *args) -> None:
+            print(f"[orchestrator] {self.address_string()} - {format % args}", flush=True)
 
     return Handler
 
@@ -329,8 +399,13 @@ def main() -> None:
         opencode_password=os.environ.get("OPENCODE_SERVER_PASSWORD", "lab-local"),
         egress_dir=pathlib.Path(os.environ.get("EGRESS_POLICY_DIR", "/app/egress")),
     )
-    gitea_client = GiteaClient(base_url=gitea_internal, org="opencode-lab", token=gitea_token)
+    gitea_client = GiteaClient(
+        base_url=gitea_internal, org="opencode-lab", token=gitea_token,
+        publisher_token=os.environ.get("GITEA_PUBLISHER_TOKEN", ""),
+    )
     coordinator = TaskCoordinator(store=store, actor_client=actor_client, gitea_client=gitea_client)
+    coordinator.auto_publish = os.environ.get("PR_AUTO_PUBLISH") == "1"
+    hook_secret = os.environ.get("GITEA_WEBHOOK_SECRET", "")
     app = OrchestratorApp(
         store=store,
         coordinator=coordinator,
@@ -338,6 +413,8 @@ def main() -> None:
         pod_name=pod_name,
         gitea_browser_url=gitea_browser,
         a2a_url=os.environ.get("A2A_URL", "http://localhost:18080/a2a"),
+        webhook_secret=hook_secret,
+        operators={int(value) for value in os.environ.get("GITEA_OPERATOR_IDS", "").split(",") if value.strip()},
     )
 
     recovered = coordinator.recover_on_startup()
@@ -346,6 +423,7 @@ def main() -> None:
         flush=True,
     )
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(app))
+    threading.Thread(target=app.inbox.run, daemon=True, name="pr-inbox").start()
     server.serve_forever()
 
 

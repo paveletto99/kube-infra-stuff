@@ -28,10 +28,16 @@ else
 fi
 
 # 2. Build and push orchestrator image to local kind-registry
-IMAGE="localhost:${KIND_REGISTRY_PORT}/opencode-orchestrator:v0.3.0"
+IMAGE="localhost:${KIND_REGISTRY_PORT}/opencode-orchestrator:v0.4.0"
 printf 'Building and pushing %s...\n' "${IMAGE}"
 docker build -f "${LAB_DIR}/orchestrator/Dockerfile" -t "${IMAGE}" "${LAB_DIR}"
 docker push "${IMAGE}"
+
+# Reuse the signing secret on every rollout. Keep its value out of argv, logs and files.
+if [[ -z "$(kubectl -n "${LAB_NAMESPACE}" get secret gitea-review-hook --ignore-not-found -o name)" ]]; then
+  python3 -c 'import secrets, sys; sys.stdout.write(secrets.token_hex(32))' |
+    kubectl -n "${LAB_NAMESPACE}" create secret generic gitea-review-hook --from-file=secret=/dev/stdin
+fi
 
 # 3. Apply manifest and wait for rollout
 printf 'Deploying orchestrator...\n'

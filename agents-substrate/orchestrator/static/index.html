@@ -146,6 +146,8 @@
     #review-dialog label:has(:disabled) { cursor: not-allowed; color: var(--taste-muted); }
     #review-dialog #delegation-help { color: var(--taste-muted); }
     #review-error:not(:empty) { display: block; margin-top: 16px; color: var(--taste-info); }
+    #publish-error:not(:empty), .pr-error { display: block; margin-top: 12px; color: var(--taste-info); }
+    #publish-scope { overflow-wrap: anywhere; color: var(--taste-ink); }
     form footer { justify-content: flex-end; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--taste-line); }
     @media (max-height: 820px) {
       main { gap: 16px; padding-block: 24px; }
@@ -198,6 +200,7 @@
           <span id="task-name">Tasks</span>
         </h1>
         <div class="row">
+          <button type="button" id="publish-task" hidden>Publish PR</button>
           <button type="button" id="review-task" hidden>Review &amp; fix</button>
           <button type="button" class="primary" id="new-task" disabled>
             <svg viewBox="0 0 12 12" aria-hidden="true"><path fill-rule="evenodd" d="M6 0a6 6 0 1 1 0 12A6 6 0 0 1 6 0M5 3v2H3v2h2v2h2V7h2V5H7V3z"/></svg>
@@ -233,6 +236,24 @@
     </section>
   </main>
 
+  <dialog id="publish-dialog" aria-labelledby="publish-heading">
+    <header>
+      <div class="eyebrow">Gitea · orders-api</div>
+      <h2 id="publish-heading">Publish PR</h2>
+    </header>
+    <form id="publish-form">
+      <p id="publish-scope"></p>
+      <label for="publish-exercise">Exercise in TASKS.md</label>
+      <select id="publish-exercise" required aria-describedby="publish-help"></select>
+      <p id="publish-help">Choose the module changed on this branch. The exercise number can differ from the task ID.</p>
+      <output id="publish-error"></output>
+      <footer class="row">
+        <button type="button" id="cancel-publish">Cancel</button>
+        <button type="submit" class="primary" id="confirm-publish">Publish PR</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="review-dialog" aria-labelledby="review-heading">
     <header>
       <div class="eyebrow">Reviewer → coder</div>
@@ -264,6 +285,11 @@
       <label for="nt-repo">Target repository</label>
       <input id="nt-repo" value="orders-api" aria-describedby="repo-help" />
       <p id="repo-help">Leave blank for a chat-only advisor.</p>
+      <div id="assignment-exercise" hidden>
+        <label for="nt-exercise">Exercise in TASKS.md (optional)</label>
+        <select id="nt-exercise" aria-describedby="exercise-help"></select>
+        <p id="exercise-help"></p>
+      </div>
       <label for="nt-prompt">Prompt</label>
       <textarea id="nt-prompt" rows="4" required placeholder="Describe the assignment…"></textarea>
       <footer class="row">
@@ -276,6 +302,8 @@
   <script>
     let selectedTaskId = null;
     let cachedBots = [];
+    let exercises = {};
+    let autoPublish = false;
     const botList = document.getElementById('bot-list');
     const navToggle = document.getElementById('nav-toggle');
     const taskMeta = document.getElementById('task-meta');
@@ -290,6 +318,66 @@
     const reviewDialog = document.getElementById('review-dialog');
     const reviewHistory = document.getElementById('review-history');
     const allowDelegation = document.getElementById('allow-delegation');
+    const publishButton = document.getElementById('publish-task');
+    const publishDialog = document.getElementById('publish-dialog');
+    const publishExercise = document.getElementById('publish-exercise');
+    const assignmentExercise = document.getElementById('nt-exercise');
+
+    function exerciseOptions(emptyLabel) {
+      const options = Object.entries(exercises).map(([id, [module]]) =>
+        `<option value="${esc(id)}">${esc(id)} · ${esc(module)}.py</option>`).join('');
+      return `<option value="">${esc(emptyLabel)}</option>${options}`;
+    }
+
+    function showAssignmentExercise() {
+      const bot = cachedBots.find(b => b.bot_id === document.getElementById('nt-bot').value);
+      const enabled = bot?.profile === 'coder' && document.getElementById('nt-repo').value.trim() === 'orders-api';
+      document.getElementById('assignment-exercise').hidden = !enabled;
+      if (!enabled) assignmentExercise.value = '';
+      document.getElementById('exercise-help').textContent = autoPublish
+        ? 'Selecting an exercise publishes a PR automatically when the coder finishes.'
+        : 'Select the module for PR checks. You can also choose it when publishing.';
+    }
+    document.getElementById('nt-bot').addEventListener('change', showAssignmentExercise);
+    document.getElementById('nt-repo').addEventListener('input', showAssignmentExercise);
+    document.getElementById('cancel-publish').addEventListener('click', () => publishDialog.close());
+    publishButton.addEventListener('click', () => {
+      const {head, branch, exercise} = publishButton.dataset;
+      publishDialog.dataset.task = selectedTaskId;
+      publishDialog.dataset.head = head;
+      document.getElementById('publish-scope').textContent =
+        `${selectedTaskId} · ${branch} at ${head.slice(0, 12)} → main. Create or reuse one pull request for this branch.`;
+      publishExercise.innerHTML = exerciseOptions('Select an exercise');
+      publishExercise.value = exercise;
+      publishExercise.disabled = Boolean(exercise);
+      document.getElementById('publish-error').textContent = '';
+      publishDialog.showModal();
+    });
+    document.getElementById('publish-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const {task, head} = publishDialog.dataset;
+      const submit = document.getElementById('confirm-publish');
+      const error = document.getElementById('publish-error');
+      submit.disabled = true;
+      try {
+        const response = await fetch(`/api/tasks/${encodeURIComponent(task)}/publish`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({head_sha: head, exercise_id: publishExercise.value}),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          error.textContent = data.error || 'Could not publish the PR.';
+          return;
+        }
+        publishDialog.close();
+        refreshSelectedTask();
+        refreshSidebar();
+      } catch {
+        error.textContent = 'Publication unconfirmed. Check Gitea before retrying.';
+      } finally {
+        submit.disabled = false;
+      }
+    });
 
     document.getElementById('new-task').addEventListener('click', () => openNewTaskModal());
     document.getElementById('cancel-task').addEventListener('click', () => taskDialog.close());
@@ -402,6 +490,8 @@
         fetch('/api/tasks').then(r => r.json()),
       ]);
       cachedBots = botsResp.bots || [];
+      exercises = tasksResp.exercises || {};
+      autoPublish = tasksResp.auto_publish === true;
       document.getElementById('new-task').disabled = !cachedBots.length;
       if (botsResp.gitea_browser_url) {
         document.getElementById('gitea-link').href = botsResp.gitea_browser_url;
@@ -484,11 +574,19 @@
       if (!selectedTaskId) return;
       const resp = await fetch(`/api/tasks/${encodeURIComponent(selectedTaskId)}`);
       if (!resp.ok) return;
-      const { task, commands, messages, reviews = [], max_corrections = 0 } = await resp.json();
+      const { task, commands, messages, reviews = [], pr_reviews = [], max_corrections = 0 } = await resp.json();
       if (task.task_id !== selectedTaskId) return;
       renderReviews(task, reviews, max_corrections);
+      publishButton.hidden = task.profile !== 'coder' || task.target_repo !== 'orders-api' ||
+        task.status !== 'ready_for_review' || !task.head_sha || Boolean(task.pr_number);
+      publishButton.dataset.head = task.head_sha;
+      publishButton.dataset.branch = task.branch;
+      publishButton.dataset.exercise = task.exercise_id || '';
+      const current = pr_reviews.find(r => r.status !== 'superseded');
+      const finished = ['closed', 'merged'].includes(task.status);
+      const revisionStatus = finished ? task.status : current?.status;
 
-      const branchHtml = task.branch_url
+      const branchHtml = finished ? esc(task.branch) : task.branch_url
         ? `<a href="${esc(task.branch_url)}" target="_blank" rel="noreferrer">${esc(task.branch)}</a>`
         : 'Chat only';
       const prHtml = task.pr_url
@@ -506,8 +604,15 @@
           <span><span class="state">Branch</span> ${branchHtml}${prHtml}</span>
           <span><span class="state">Profile</span> <code>${esc((task.profile_commit || '').slice(0, 8))}</code></span>
           ${task.head_sha ? `<span><span class="state">Head</span> <code>${esc(task.head_sha.slice(0, 8))}</code></span>` : ''}
-          <span class="${esc(task.last_test_status)}"><span class="state">Tests</span> ${esc(testResult)}</span>
+          <span class="${esc(task.last_test_status)}"><span class="state">Coder tests</span> ${esc(testResult)}</span>
+          ${task.exercise_id ? `<span class="state">Exercise ${esc(task.exercise_id)}</span>` : ''}
         </div>
+        ${current ? `<div class="task-facts row">
+          <span class="state">PR ${esc(current.head_sha.slice(0, 12))} · ${esc(revisionStatus.replaceAll('_', ' '))}</span>
+          <span class="${esc(current.check_status)}">Independent checks · ${esc(current.check_summary || 'Pending')}</span>
+          ${current.review_id ? `<code>Review #${esc(current.review_id)}</code>` : ''}
+        </div>` : ''}
+        ${task.pr_error ? `<div class="pr-error">${esc(task.pr_error)}</div>` : ''}
       `);
 
       chatBox.hidden = false;
@@ -540,6 +645,7 @@
         document.getElementById('task-name').textContent = `Task ${taskId}`;
         renderSection(taskMeta, 'Loading task…');
         reviewButton.hidden = true;
+        publishButton.hidden = true;
         reviewHistory.hidden = true;
         chatBox.hidden = true;
         commandsSection.hidden = true;
@@ -603,6 +709,8 @@
       if (preselectBot) sel.value = preselectBot;
       const bot = cachedBots.find(b => b.bot_id === preselectBot);
       document.getElementById('nt-repo').value = bot?.requires_repo === false ? '' : 'orders-api';
+      assignmentExercise.innerHTML = exerciseOptions('Choose later');
+      showAssignmentExercise();
       taskDialog.showModal();
     }
 
@@ -614,7 +722,7 @@
       const r = await fetch('/api/tasks', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ bot_id, target_repo, prompt }),
+        body: JSON.stringify({ bot_id, target_repo, prompt, exercise_id: assignmentExercise.value || undefined }),
       });
       const data = await r.json();
       if (r.ok) {

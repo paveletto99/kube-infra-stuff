@@ -129,6 +129,8 @@ class TaskCoordinator:
         self._interrupt_events: dict[str, threading.Event] = {}
         self._stop_all = threading.Event()
         self.reviews = ReviewGateway(store, gitea_client, self.notify_task)
+        self.pr_wake = threading.Event()
+        self.auto_publish = False
 
     def recover_on_startup(self) -> list[str]:
         task_ids = self.store.reconcile_after_restart()
@@ -349,6 +351,7 @@ class TaskCoordinator:
             finally:
                 if cmd["kind"] in ("review", "correction"):
                     self.reviews.advance(cmd["command_id"])
+                self.pr_wake.set()
 
     def _wait_for_completion(self, task: dict, cmd: dict) -> None:
         task_id = task["task_id"]
@@ -425,6 +428,8 @@ class TaskCoordinator:
         elif task.get("target_repo") and head_sha and head_sha != task.get("base_commit"):
             updates["status"] = "ready_for_review"
             updates["attention_state"] = "ready_for_review"
+            if self.auto_publish and task.get("exercise_id") and not task.get("pr_number"):
+                updates["publish_head"] = head_sha
         else:
             updates["status"] = "idle"
             updates["attention_state"] = "none"
