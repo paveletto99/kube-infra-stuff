@@ -264,6 +264,19 @@ class ReviewGatewayTests(unittest.TestCase):
         self.assertEqual(len(self.store.list_commands(self.coder)), 2)
         self.assertEqual(self.store.correction_history(self.coder)[0]["status"], "correcting")
 
+    def test_unresolved_review_waits_for_confirmed_completion(self):
+        review = self.gateway.start_review(self.coder, HEAD)
+        cid = review["review_command_id"]
+        self.store.update_command(cid, delivery_state="delivered", completion_state="unresolved")
+        self.gateway.advance(cid)
+        self.assertEqual(self.store.review_for_command(cid)["status"], "reviewing")
+        self.assertEqual(len(self.store.list_commands(self.coder)), 1)
+        self.store.mark_unresolved_for_reconcile(review["reviewer_task_id"])
+        self.complete(cid, json.dumps({"decision": "request_correction", "summary": FINDING}))
+        self.gateway.advance(cid)
+        self.assertEqual(self.store.review_for_command(cid)["status"], "correcting")
+        self.assertEqual(len(self.store.list_commands(self.coder)), 2)
+
     def test_operator_work_supersedes_review(self):
         review = self.review()
         self.store.enqueue_command(self.coder, "followup", "Wait for operator input")

@@ -13,6 +13,7 @@ from orchestrator.app import OrchestratorApp
 from orchestrator.pr_review import PullRequestInbox
 from orchestrator.store import OrchestratorStore
 from orchestrator.substrate_client import GiteaClient
+from orchestrator.tests.test_orchestrator import FakeActorClient
 from orchestrator.worker import TaskCoordinator
 
 REGISTRY = (
@@ -143,6 +144,25 @@ class PullRequestTests(unittest.TestCase):
             self.publish()
         self.assertFalse(self.git.pulls)
 
+    def test_mention_survives_lost_creation_and_failed_recovery_lookup(self):
+        self.git.lost_create = True
+        with self.assertRaises(TimeoutError):
+            self.publish()
+        self.store.save_gitea_delivery("one", "orders-api", "issue_comment", 7, 11, "@coder-01 Fix pagination")
+        self.store.save_gitea_delivery("other", "orders-api", "issue_comment", 9, 12, "@coder-02 Unrelated")
+        with patch.object(self.git, "matching_pulls", side_effect=TimeoutError):
+            self.inbox.sync()
+        pending = self.store.pending_gitea_deliveries()
+        self.assertEqual([d["delivery_id"] for d in pending], ["one"])
+        self.reopen()
+        self.inbox.sync()
+        self.store.save_gitea_delivery("replay", "orders-api", "issue_comment", 7, 11, "@coder-01 Fix pagination")
+        self.inbox.sync()
+        self.assertFalse(self.store.pending_gitea_deliveries())
+        self.assertEqual([c["prompt"] for c in self.store.list_commands(self.tid)],
+                         ["Pagination", "@coder-01 Fix pagination"])
+        self.assertEqual(len(self.git.pulls), 1)
+
     def test_reject_ambiguous_and_closed_pr(self):
         self.git.create_pull("orders-api", "task/t-001/coder-01", "", "")
         self.git.pulls[0]["state"] = "closed"
@@ -261,6 +281,94 @@ class PullRequestTests(unittest.TestCase):
         self.inbox.record_checks(self.tid, head, status, "Unit and acceptance checks")
         self.inbox.sync()
         return self.store.pr_history(self.tid)[-1]["review_command_id"]
+
+    def test_timeout_restart_reuses_reviewer_and_releases_slot(self):
+        self.publish()
+        cid = self.review()
+        reviewer = self.store.get_command(cid)["task_id"]
+        actor = FakeActorClient()
+        session = "ses_" + self.store.get_task(reviewer)["actor_name"]
+        actor.replies[session] = json.dumps({"summary": "OK", "comments": []})
+        coordinator = TaskCoordinator(self.store, actor, self.git, turn_timeout_s=0)
+        coordinator._run_task_loop(reviewer)
+        self.inbox.sync()
+        self.assertEqual(self.store.pr_history(self.tid)[0]["status"], "reviewing")
+        self.assertEqual(self.store.get_command(cid)["completion_state"], "unresolved")
+        self.assertFalse(self.git.reviews)
+        # Persist the terminal state written by the previous inbox on a timeout.
+        self.store.record_review("orders-api", 7, HEAD, "needs_input", "Check the reviewer turn.")
+        self.reopen()
+        self.assertEqual(self.store.reconcile_after_restart(), [reviewer])
+        TaskCoordinator(self.store, actor, self.git)._run_task_loop(reviewer)
+        self.inbox.sync()
+        self.assertEqual(len(actor.sent_calls), 1)
+        self.assertEqual(self.store.pr_history(self.tid)[0]["status"], "ready")
+        self.git.head = self.git.pulls[0]["head"]["sha"] = NEXT
+        self.inbox.sync()
+        new_command = self.review(head=NEXT)
+        self.assertTrue(new_command)
+        self.assertNotEqual(cid, new_command)
+
+    def test_late_superseded_review_gets_one_automatic_poll_without_posting(self):
+        self.publish()
+        cid = self.review()
+        reviewer = self.store.get_command(cid)["task_id"]
+        actor = FakeActorClient()
+        coordinator = TaskCoordinator(self.store, actor, self.git, turn_timeout_s=0)
+        with patch("orchestrator.store.utc_now", return_value="2020-01-01T00:00:00+00:00"):
+            coordinator._run_task_loop(reviewer)
+        self.git.head = self.git.pulls[0]["head"]["sha"] = NEXT
+        self.notify.reset_mock()
+        self.inbox.sync()
+        self.notify.assert_called_once_with(reviewer)
+        self.assertIsNone(self.review(head=NEXT))
+        with patch("orchestrator.store.utc_now", return_value="2020-01-01T00:00:00+00:00"):
+            coordinator._run_task_loop(reviewer)
+        self.inbox.sync()
+        self.notify.assert_called_once_with(reviewer)
+        self.assertEqual(self.store.get_command(cid)["completion_state"], "unresolved")
+        self.assertEqual(self.store.mark_unresolved_for_reconcile(reviewer), 1)
+        coordinator.turn_timeout_s = 1
+        coordinator._run_task_loop(reviewer)
+        self.inbox.sync()
+        self.assertEqual(len(actor.sent_calls), 1)
+        self.assertFalse(self.git.reviews)
+        old, current = self.store.pr_history(self.tid)
+        self.assertEqual(old["status"], "superseded")
+        self.assertEqual(current["status"], "reviewing")
+        self.assertNotEqual(current["review_command_id"], cid)
+
+    def test_uncertain_reviewer_delivery_requires_explicit_reconciliation(self):
+        self.publish()
+        cid = self.review()
+        reviewer = self.store.get_command(cid)["task_id"]
+        with patch("orchestrator.store.utc_now", return_value="2020-01-01T00:00:00+00:00"):
+            self.store.update_command(cid, delivery_state="unresolved", completion_state="unresolved")
+            self.store.record_review("orders-api", 7, HEAD, "needs_input")
+        self.reopen()
+        self.assertEqual(self.store.reconcile_after_restart(), [])
+        self.inbox.sync()
+        self.assertEqual(self.store.get_command(cid)["delivery_state"], "unresolved")
+        self.assertEqual(self.store.mark_unresolved_for_reconcile(reviewer), 1)
+        self.assertEqual(self.store.get_command(cid)["delivery_state"], "uncertain")
+        self.assertEqual(self.store.pr_history(self.tid)[0]["status"], "reviewing")
+
+    def test_health_includes_only_open_pending_revisions(self):
+        app = OrchestratorApp(self.store, TaskCoordinator(self.store, Mock(), self.git), self.git)
+        with patch.object(self.git, "is_healthy", return_value=True):
+            self.assertIsNone(app.handle_get_healthz()[1]["oldest_pending_review_seconds"])
+            with patch("orchestrator.store.utc_now", return_value="2020-01-01T00:00:00+00:00"):
+                self.publish()
+            health = app.handle_get_healthz()[1]
+            self.assertEqual(health["review_queue_depth"], 0)
+            self.assertGreater(health["oldest_pending_review_seconds"], 3600)
+            self.inbox.record_checks(self.tid, HEAD, "passed", "OK")
+            self.assertEqual(app.handle_get_healthz()[1]["review_queue_depth"], 1)
+            self.git.pulls[0]["state"] = "closed"
+            self.inbox.sync()
+            health = app.handle_get_healthz()[1]
+            self.assertEqual(health["review_queue_depth"], 0)
+            self.assertIsNone(health["oldest_pending_review_seconds"])
 
     def test_comment_only_review_and_lost_response(self):
         self.publish()

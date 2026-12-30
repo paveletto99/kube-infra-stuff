@@ -151,6 +151,24 @@ class OrchestratorStore:
                     processed_at TEXT
                 );
 
+                -- One poller per bot, with at most one reply awaiting confirmation.
+                CREATE TABLE IF NOT EXISTS telegram_cursors (
+                    bot_id INTEGER PRIMARY KEY,
+                    next_offset INTEGER NOT NULL DEFAULT 0,
+                    update_id INTEGER,
+                    chat_id INTEGER,
+                    reply TEXT,
+                    task_id TEXT REFERENCES tasks(task_id),
+                    command_id TEXT REFERENCES commands(command_id)
+                );
+                CREATE TABLE IF NOT EXISTS telegram_replies (
+                    bot_id INTEGER NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                    PRIMARY KEY(bot_id, chat_id, message_id)
+                );
+
                 CREATE TABLE IF NOT EXISTS correction_reviews (
                     coder_task_id TEXT NOT NULL REFERENCES tasks(task_id),
                     head_sha TEXT NOT NULL,
@@ -181,12 +199,20 @@ class OrchestratorStore:
             # Upgrade the existing PVC in place. Historical tasks have no implicit exercise or publication.
             for table, columns in {
                 "tasks": ("exercise_id TEXT", "publish_head TEXT", "pr_error TEXT"),
-                "reviews": ("check_status TEXT", "check_summary TEXT", "review_command_id TEXT", "operator_command_id TEXT"),
+                "commands": ("interrupt_target_id TEXT", "interrupt_claimed INTEGER NOT NULL DEFAULT 0"),
+                "reviews": (
+                    "check_status TEXT", "check_summary TEXT", "review_command_id TEXT", "operator_command_id TEXT",
+                    "poll_retried INTEGER NOT NULL DEFAULT 0",
+                ),
             }.items():
                 existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
                 for column in columns:
                     if column.split()[0] not in existing:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            conn.execute(
+                """CREATE INDEX IF NOT EXISTS pending_interrupts ON commands(interrupt_target_id)
+                   WHERE interrupt_claimed=0 AND delivery_state='queued'"""
+            )
 
     def record_boot(self, pod_name: str) -> tuple[int, list[dict]]:
         now = utc_now()
@@ -202,8 +228,21 @@ class OrchestratorStore:
             rows = conn.execute("SELECT pod_name, started_at FROM boots ORDER BY id DESC LIMIT 5").fetchall()
             return count, [dict(r) for r in rows]
 
+    def queue_health(self) -> dict:
+        """Count queued reviews and measure the oldest unfinished open revision from discovery."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) FILTER (WHERE r.status='queued') AS review_queue_depth,
+                          MAX(0, unixepoch('now') - unixepoch(MIN(r.created_at))) AS oldest_pending_review_seconds,
+                          (SELECT COUNT(*) FROM commands WHERE completion_state='unresolved') AS unresolved_commands
+                   FROM reviews r JOIN tasks t ON t.target_repo=r.repo AND t.pr_number=r.pr_number
+                   WHERE t.status NOT IN ('closed','merged')
+                     AND r.status IN ('awaiting_checks','queued','reviewing')"""
+            ).fetchone()
+            return dict(row)
+
     def reconcile_after_restart(self) -> list[str]:
-        """Mark any mid-flight delivering commands as uncertain for session-history reconciliation."""
+        """Resume accepted turns and check history for sends interrupted by a restart."""
         now = utc_now()
         with self._conn() as conn:
             conn.execute(
@@ -216,6 +255,7 @@ class OrchestratorStore:
                 """,
                 (now,),
             )
+            self._resume_commands(conn)
             rows = conn.execute(
                 """
                 SELECT DISTINCT task_id FROM commands
@@ -243,6 +283,8 @@ class OrchestratorStore:
     ) -> tuple[dict, dict]:
         if bot_id not in self.bots:
             raise ValueError(f"unknown bot_id: {bot_id}")
+        if idempotency_key and idempotency_key.startswith("telegram:"):
+            raise ValueError("Telegram update keys are reserved for the adapter")
         if not profile_commit:
             raise ValueError("profile_commit is required")
         if not prompt.strip():
@@ -369,24 +411,18 @@ class OrchestratorStore:
         prompt: str,
         idempotency_key: str | None,
         now: str,
+        interrupt_target_id: str | None = None,
     ) -> dict:
-        if idempotency_key:
-            existing = conn.execute(
-                "SELECT * FROM commands WHERE idempotency_key = ?", (idempotency_key,)
-            ).fetchone()
-            if existing is not None:
-                return dict(existing)
-
         next_cmd_seq = int(conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM commands").fetchone()[0])
         command_id = f"CMD-{next_cmd_seq:04d}"
         conn.execute(
             """
             INSERT INTO commands (
-                command_id, task_id, kind, prompt, idempotency_key,
+                command_id, task_id, kind, prompt, idempotency_key, interrupt_target_id,
                 delivery_state, completion_state, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'queued', 'pending', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'queued', 'pending', ?, ?)
             """,
-            (command_id, task_id, kind, prompt, idempotency_key, now, now),
+            (command_id, task_id, kind, prompt, idempotency_key, interrupt_target_id, now, now),
         )
         return dict(conn.execute("SELECT * FROM commands WHERE command_id = ?", (command_id,)).fetchone())
 
@@ -396,17 +432,55 @@ class OrchestratorStore:
         kind: str,
         prompt: str,
         idempotency_key: str | None = None,
+        interrupt_target_id: str | None = None,
     ) -> dict:
         if kind not in ("followup", "interrupt_and_send", "interrupt"):
             raise ValueError(f"unsupported command kind: {kind}")
+        if idempotency_key and idempotency_key.startswith("telegram:"):
+            raise ValueError("Telegram update keys are reserved for the adapter")
         if kind != "interrupt" and not prompt.strip():
             raise ValueError("prompt must not be empty")
         now = utc_now()
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             task = conn.execute("SELECT task_id FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
             if task is None:
                 raise KeyError(f"unknown task_id: {task_id}")
-            return self._insert_command_locked(conn, task_id, kind, prompt, idempotency_key, now)
+            if idempotency_key:
+                existing = conn.execute(
+                    "SELECT * FROM commands WHERE idempotency_key=?", (idempotency_key,)
+                ).fetchone()
+                if existing:
+                    if (existing["task_id"], existing["kind"], existing["prompt"]) != (task_id, kind, prompt) or (
+                        interrupt_target_id is not None and existing["interrupt_target_id"] != interrupt_target_id
+                    ):
+                        raise ValueError("Idempotency key already used for a different command")
+                    return dict(existing)
+            target = None
+            if kind in ("interrupt", "interrupt_and_send"):
+                active = conn.execute(
+                    """SELECT command_id FROM commands WHERE task_id=? AND kind<>'interrupt'
+                       AND (delivery_state='delivering' OR (delivery_state='delivered' AND completion_state='running'))
+                       ORDER BY seq LIMIT 1""", (task_id,)
+                ).fetchone()
+                target = active["command_id"] if active else None
+                if interrupt_target_id is not None and interrupt_target_id != target:
+                    raise ValueError("Active turn changed; refresh the task before interrupting")
+                if kind == "interrupt" and not target:
+                    raise ValueError("No active turn to interrupt")
+            return self._insert_command_locked(conn, task_id, kind, prompt, idempotency_key, now, target)
+
+    def claim_interrupt(self, command_id: str) -> dict | None:
+        """Only the worker polling this turn may consume its stop request, once across restarts."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE commands SET interrupt_claimed=1, updated_at=?
+                   WHERE seq=(SELECT seq FROM commands WHERE interrupt_target_id=?
+                              AND interrupt_claimed=0 AND delivery_state='queued' ORDER BY seq LIMIT 1)
+                   RETURNING command_id, kind""",
+                (utc_now(), command_id),
+            ).fetchone()
+            return dict(row) if row else None
 
     def get_task(self, task_id: str) -> dict:
         with self._conn() as conn:
@@ -414,6 +488,90 @@ class OrchestratorStore:
             if row is None:
                 raise KeyError(f"unknown task_id: {task_id}")
             return dict(row)
+
+    @staticmethod
+    def _telegram_cursor(conn: sqlite3.Connection, bot_id: int) -> dict:
+        row = conn.execute("SELECT * FROM telegram_cursors WHERE bot_id=?", (bot_id,)).fetchone()
+        pending = None
+        if row and row["update_id"] is not None:
+            pending = {key: row[key] for key in ("update_id", "chat_id", "reply", "command_id")}
+        return {"next_offset": row["next_offset"] if row else 0, "pending": pending}
+
+    def telegram_cursor(self, bot_id: int) -> dict:
+        """Return the durable Telegram polling offset and any unsent reply."""
+        with self._conn() as conn:
+            return self._telegram_cursor(conn, bot_id)
+
+    def accept_telegram_update(
+        self, bot_id: int, update_id: int, *, chat_id: int | None = None,
+        reply: str | None = None, task_id: str | None = None, prompt: str | None = None,
+    ) -> dict:
+        """Commit an operator reply and optional FIFO command together, or explicitly skip an update."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = self._telegram_cursor(conn, bot_id)
+            key = f"telegram:{bot_id}:{update_id}"
+            if update_id < cursor["next_offset"]:
+                prior = conn.execute("SELECT command_id FROM commands WHERE idempotency_key=?", (key,)).fetchone()
+                if prior:
+                    cursor["command_id"] = prior["command_id"]
+                return cursor
+            if cursor["pending"]:
+                return cursor
+            conn.execute("INSERT OR IGNORE INTO telegram_cursors(bot_id) VALUES (?)", (bot_id,))
+            if chat_id is None:
+                conn.execute("UPDATE telegram_cursors SET next_offset=? WHERE bot_id=?", (update_id + 1, bot_id))
+                return self._telegram_cursor(conn, bot_id)
+
+            command_id = None
+            if prompt is not None:
+                task = conn.execute("SELECT status FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+                if not task:
+                    task_id, reply = None, "Unknown task. Use /bots to list tasks."
+                elif task["status"] in ("closed", "merged"):
+                    reply = f"{task_id} is {task['status']}. No instruction queued."
+                else:
+                    command = self._insert_command_locked(
+                        conn, task_id, "followup", prompt, key, utc_now()
+                    )
+                    command_id = command["command_id"]
+                    reply = f"{task_id} · {command_id} · {command['delivery_state']}"
+            if not reply:
+                raise ValueError("Missing Telegram reply")
+            conn.execute(
+                """UPDATE telegram_cursors SET update_id=?,chat_id=?,reply=?,task_id=?,command_id=?
+                   WHERE bot_id=?""", (update_id, chat_id, reply, task_id, command_id, bot_id)
+            )
+            return self._telegram_cursor(conn, bot_id)
+
+    def acknowledge_telegram_reply(self, bot_id: int, update_id: int, chat_id: int, message_id: int) -> dict:
+        """Bind the outgoing message to its original task before advancing the Telegram offset."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM telegram_cursors WHERE bot_id=?", (bot_id,)).fetchone()
+            if row and update_id < row["next_offset"]:
+                return self._telegram_cursor(conn, bot_id)
+            if not row or row["update_id"] != update_id or row["chat_id"] != chat_id:
+                raise ValueError("Telegram acknowledgment does not match pending reply")
+            if row["task_id"]:
+                conn.execute(
+                    "INSERT INTO telegram_replies(bot_id,chat_id,message_id,task_id) VALUES (?,?,?,?)",
+                    (bot_id, chat_id, message_id, row["task_id"]),
+                )
+            conn.execute(
+                """UPDATE telegram_cursors SET next_offset=?, update_id=NULL, chat_id=NULL,
+                   reply=NULL, task_id=NULL, command_id=NULL WHERE bot_id=?""", (update_id + 1, bot_id)
+            )
+            return self._telegram_cursor(conn, bot_id)
+
+    def telegram_reply_task(self, bot_id: int, chat_id: int, message_id: int) -> str | None:
+        """Look up the historical task for a Telegram reply, independent of bot reassignment."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT task_id FROM telegram_replies WHERE bot_id=? AND chat_id=? AND message_id=?",
+                (bot_id, chat_id, message_id),
+            ).fetchone()
+            return row["task_id"] if row else None
 
     def list_tasks(self) -> list[dict]:
         with self._conn() as conn:
@@ -520,23 +678,37 @@ class OrchestratorStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def previous_prompt_messages(self, cmd: dict) -> set[str]:
+        """Exclude prior turns from text matching, even if an earlier stop left a missing ID."""
+        with self._conn() as conn:
+            bound = set()
+            for row in conn.execute(
+                """SELECT opencode_message_id, prompt FROM commands WHERE task_id=? AND seq<?
+                   AND delivery_state='delivered' AND kind<>'interrupt'""",
+                (cmd["task_id"], cmd["seq"]),
+            ):
+                if row["opencode_message_id"]:
+                    bound.add(row["opencode_message_id"])
+                elif row["prompt"].strip() == cmd["prompt"].strip():
+                    raise ValueError("Earlier identical prompt has no recorded message ID")
+            return bound
+
     def next_pending_command(self, task_id: str) -> dict | None:
         """Return the oldest FIFO command needing reconciliation, delivery, or completion."""
         with self._conn() as conn:
             row = conn.execute(
                 """
-                SELECT * FROM commands
-                WHERE task_id = ?
-                  AND (
-                      delivery_state IN ('uncertain', 'queued')
-                      OR (delivery_state = 'delivered' AND completion_state IN ('pending', 'running'))
-                  )
+                SELECT * FROM commands WHERE task_id = ?
+                  AND completion_state IN ('pending','running','unresolved')
                 ORDER BY seq ASC
                 LIMIT 1
                 """,
                 (task_id,),
             ).fetchone()
-            return dict(row) if row is not None else None
+            # Never deliver a later prompt while the preceding turn may still be active.
+            if not row or row["completion_state"] == "unresolved":
+                return None
+            return dict(row)
 
     def update_command(self, command_id: str, **fields) -> dict:
         allowed = {
@@ -555,18 +727,52 @@ class OrchestratorStore:
             row = conn.execute("SELECT * FROM commands WHERE command_id = ?", (command_id,)).fetchone()
             return dict(row)
 
-    def mark_unresolved_for_reconcile(self, task_id: str) -> int:
-        now = utc_now()
-        with self._conn() as conn:
-            cur = conn.execute(
-                """
-                UPDATE commands
-                SET delivery_state = 'uncertain', completion_state = 'pending', updated_at = ?
-                WHERE task_id = ? AND delivery_state = 'unresolved'
-                """,
-                (now, task_id),
+    @staticmethod
+    def _resume_commands(
+        conn: sqlite3.Connection, task_id: str | None = None, *, reconcile_delivery: bool = False
+    ) -> int:
+        """Only explicit reconciliation can revisit delivery. Accepted prompts resume polling."""
+        rows = conn.execute(
+            """UPDATE commands SET
+                   completion_state=CASE delivery_state WHEN 'delivered' THEN 'running' ELSE 'pending' END,
+                   delivery_state=CASE delivery_state WHEN 'delivered' THEN 'delivered' ELSE 'uncertain' END,
+                   error_detail=NULL, updated_at=?
+               WHERE completion_state='unresolved'
+                 AND (delivery_state='delivered' OR (? AND delivery_state='unresolved'))
+                 AND (? IS NULL OR task_id=?) RETURNING task_id,command_id""",
+            (utc_now(), reconcile_delivery, task_id, task_id),
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                """UPDATE tasks SET status='running', attention_state='none', updated_at=?
+                   WHERE task_id=? AND status='unresolved'""", (utc_now(), row["task_id"])
             )
-            return cur.rowcount
+            # Older inbox versions treated a timeout as a terminal reviewer failure.
+            conn.execute(
+                """UPDATE reviews SET status='reviewing', updated_at=?
+                   WHERE review_command_id=? AND status='needs_input'""", (utc_now(), row["command_id"])
+            )
+        return len(rows)
+
+    def mark_unresolved_for_reconcile(self, task_id: str) -> int:
+        with self._conn() as conn:
+            return self._resume_commands(conn, task_id, reconcile_delivery=True)
+
+    def resume_timed_out_reviewer(self) -> str | None:
+        """Give the single reviewer one extra polling window, even if its head was superseded."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT r.id, c.task_id FROM reviews r JOIN commands c ON c.command_id=r.review_command_id
+                   WHERE r.poll_retried=0 AND c.kind='pr_review' AND c.delivery_state='delivered'
+                     AND c.completion_state='unresolved' AND unixepoch('now') - unixepoch(c.updated_at) >= 30
+                   ORDER BY r.id LIMIT 1"""
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("UPDATE reviews SET poll_retried=1 WHERE id=?", (row["id"],))
+            self._resume_commands(conn, row["task_id"])
+            return row["task_id"]
 
     def upsert_messages(self, task_id: str, messages: list[dict]) -> None:
         now = utc_now()

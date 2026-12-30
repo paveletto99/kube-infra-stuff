@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import pathlib
@@ -17,6 +18,7 @@ from orchestrator.pr_review import PullRequestInbox
 from orchestrator.review_a2a import MAX_CORRECTIONS, review_agent_card
 from orchestrator.store import OrchestratorStore
 from orchestrator.substrate_client import GiteaClient, SubstrateActorClient
+from orchestrator.telegram import telegram_request
 from orchestrator.worker import TaskCoordinator
 
 STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
@@ -34,6 +36,7 @@ class OrchestratorApp:
         a2a_url: str = "http://localhost:18080/a2a",
         webhook_secret: str = "",
         operators: set[int] | None = None,
+        telegram_credential: str = "",
     ) -> None:
         self.store = store
         self.coordinator = coordinator
@@ -42,6 +45,7 @@ class OrchestratorApp:
         self.gitea_browser_url = gitea_browser_url.rstrip("/")
         self.gitea_org = gitea_org
         self.a2a_url = a2a_url.rstrip("/")
+        self.telegram_credential = telegram_credential
         self.inbox = PullRequestInbox(
             store, gitea, coordinator.notify_task, browser_url=self.gitea_browser_url,
             webhook_secret=webhook_secret.encode(), operators=operators, wake=coordinator.pr_wake,
@@ -68,6 +72,7 @@ class OrchestratorApp:
             "gitea_reachable": self.gitea.is_healthy(),
             "active_workers": self.coordinator.active_worker_count(),
             "gitea_hook_registered": self.inbox.hook_registered,
+            **self.store.queue_health(),
         }
 
     def handle_list_bots(self) -> tuple[int, dict]:
@@ -165,9 +170,8 @@ class OrchestratorApp:
             kind=kind,
             prompt=prompt,
             idempotency_key=str(idempotency_key) if idempotency_key else None,
+            interrupt_target_id=body.get("interrupt_target_id"),
         )
-        if kind == "interrupt_and_send":
-            self.coordinator.trigger_interrupt(task_id)
         self.coordinator.notify_task(task_id)
         return 202, {"command": cmd}
 
@@ -178,9 +182,10 @@ class OrchestratorApp:
             kind="interrupt",
             prompt="interrupt active turn",
             idempotency_key=str(idempotency_key) if idempotency_key else None,
+            interrupt_target_id=body.get("interrupt_target_id"),
         )
-        self.coordinator.trigger_interrupt(task_id, reason_command_id=cmd["command_id"])
-        return 202, {"command": self.store.get_command(cmd["command_id"])}
+        self.coordinator.notify_task(task_id)
+        return 202, {"command": cmd}
 
     def handle_reconcile(self, task_id: str) -> tuple[int, dict]:
         count = self.store.mark_unresolved_for_reconcile(task_id)
@@ -233,6 +238,36 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length).decode("utf-8")
             return json.loads(raw) if raw.strip() else {}
 
+        def _telegram(self) -> None:
+            credential = app.telegram_credential
+            if not credential or not hmac.compare_digest(
+                self.headers.get("Authorization", "").encode(), f"Bearer {credential}".encode()
+            ):
+                self._send_json(403, {"error": "Telegram adapter access denied"})
+                return
+            try:
+                if self.headers.get_content_type() != "application/json" or not (
+                    0 < int(self.headers.get("Content-Length", "0")) <= 32768
+                ):
+                    raise ValueError("Invalid Telegram payload")
+                cursor = telegram_request(app.store, app.coordinator.notify_task, self._read_json())
+            except (ValueError, RecursionError):
+                self._send_json(400, {"error": "Invalid Telegram operation"})
+                return
+            except sqlite3.Error:
+                self._send_json(503, {"error": "Telegram storage unavailable"})
+                return
+            self._send_json(200, cursor)
+
+        def _operator_allowed(self) -> bool:
+            # The optional poller uses only /api/telegram. Keep the dashboard on the local port forward.
+            if app.telegram_credential and (
+                self.client_address[0] != "127.0.0.1" or self.headers.get("Authorization")
+            ):
+                self._send_json(403, {"error": "Use the local operator port forward"})
+                return False
+            return True
+
         def _a2a(self, command_id: str | None = None) -> None:
             def problem(status: int, title: str, kind: str) -> None:
                 data = json.dumps({"type": f"https://a2a-protocol.org/errors/{kind}", "status": status, "title": title}).encode()
@@ -261,6 +296,8 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             qs = urllib.parse.parse_qs(parsed.query)
+            if path != "/healthz" and not self._operator_allowed():
+                return
             try:
                 if path in ("/", "/index.html"):
                     html_bytes = (STATIC_DIR / "index.html").read_bytes()
@@ -319,6 +356,11 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                         self._send_json(400, {"error": "Invalid Gitea delivery"})
                         return
                     self._send_json(202, {"accepted": True})
+                    return
+                if path == "/api/telegram":
+                    self._telegram()
+                    return
+                if not self._operator_allowed():
                     return
                 if path == "/a2a/message:send":
                     self._a2a()
@@ -415,6 +457,7 @@ def main() -> None:
         a2a_url=os.environ.get("A2A_URL", "http://localhost:18080/a2a"),
         webhook_secret=hook_secret,
         operators={int(value) for value in os.environ.get("GITEA_OPERATOR_IDS", "").split(",") if value.strip()},
+        telegram_credential=os.environ.get("TELEGRAM_ADAPTER_CREDENTIAL", ""),
     )
 
     recovered = coordinator.recover_on_startup()

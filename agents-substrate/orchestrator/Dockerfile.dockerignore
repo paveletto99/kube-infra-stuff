@@ -1,0 +1,9 @@
+*
+!bin/
+bin/*
+!bin/kubectl-ate
+!orchestrator/
+!orchestrator/**
+!repos/bot-profiles/registry/bots.yaml
+!opencode-actor/egress-policy*.yaml
+**/__pycache__/

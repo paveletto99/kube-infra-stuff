@@ -35,25 +35,6 @@ def _extract_messages(raw_items: list[dict]) -> list[dict]:
     return out
 
 
-def _find_delivered_user_message(raw_items: list[dict], command_id: str, prompt: str) -> dict | None:
-    """Search OpenCode session history for a previously sent command before retrying."""
-    for item in raw_items:
-        if item.get("type") != "user":
-            continue
-        meta = item.get("metadata") or {}
-        if isinstance(meta, dict) and meta.get("command_id") == command_id:
-            return item
-    # Fallback match on exact prompt text if metadata wasn't echoed
-    norm = prompt.strip()
-    for item in raw_items:
-        if item.get("type") != "user":
-            continue
-        text = str(item.get("text") or item.get("payload", {}).get("text") or "").strip()
-        if text == norm:
-            return item
-    return None
-
-
 def _turn_settled_after_user_msg(raw_items: list[dict], user_msg_id: str) -> tuple[bool, str, str]:
     """Check if OpenCode emitted an idle marker after user_msg_id.
 
@@ -68,7 +49,9 @@ def _turn_settled_after_user_msg(raw_items: list[dict], user_msg_id: str) -> tup
     if user_idx is None:
         return False, "", ""
 
-    newer = raw_items[:user_idx]
+    # A recovered turn must never inherit a later user's reply or idle marker.
+    start = next((i + 1 for i in range(user_idx - 1, -1, -1) if raw_items[i].get("type") == "user"), 0)
+    newer = raw_items[start:user_idx]
     idle = next((m for m in newer if m.get("type") == "idle"), None)
     if idle is None:
         return False, "", ""
@@ -126,7 +109,6 @@ class TaskCoordinator:
 
         self._workers_lock = threading.Lock()
         self._active_workers: dict[str, threading.Thread] = {}
-        self._interrupt_events: dict[str, threading.Event] = {}
         self._stop_all = threading.Event()
         self.reviews = ReviewGateway(store, gitea_client, self.notify_task)
         self.pr_wake = threading.Event()
@@ -152,7 +134,6 @@ class TaskCoordinator:
             existing = self._active_workers.get(task_id)
             if existing is not None and existing.is_alive():
                 return
-            self._interrupt_events.setdefault(task_id, threading.Event())
             t = threading.Thread(
                 target=self._run_task_loop,
                 args=(task_id,),
@@ -161,22 +142,6 @@ class TaskCoordinator:
             )
             self._active_workers[task_id] = t
             t.start()
-
-    def trigger_interrupt(self, task_id: str, reason_command_id: str | None = None) -> None:
-        """Explicitly interrupt the active OpenCode turn on task_id."""
-        with self._workers_lock:
-            ev = self._interrupt_events.setdefault(task_id, threading.Event())
-            ev.set()
-        task = self.store.get_task(task_id)
-        if task.get("opencode_session_id"):
-            try:
-                self.actor_client.interrupt_session(task["actor_name"], task["opencode_session_id"])
-            except Exception as exc:
-                print(f"[coordinator] interrupt {task_id} best-effort error: {exc}", flush=True)
-        if reason_command_id:
-            self.store.update_command(
-                reason_command_id, delivery_state="delivered", completion_state="completed"
-            )
 
     def sync_task_history(self, task_id: str) -> list[dict]:
         """Refresh durable message mirror from live OpenCode session when reachable."""
@@ -214,14 +179,37 @@ class TaskCoordinator:
         session_id = self.actor_client.create_session(task["actor_name"], f"{task['task_id']} ({bot.id})")
         return self.store.update_task(task["task_id"], opencode_session_id=session_id, status="idle")
 
+    def _find_delivered_user_message(self, raw: list[dict], cmd: dict) -> dict | None:
+        """Use text only for a unique metadata-free message not bound to another command."""
+        candidates = []
+        for item in raw:
+            if item.get("type") != "user":
+                continue
+            meta = item.get("metadata") or {}
+            if isinstance(meta, dict) and meta.get("command_id") == cmd["command_id"]:
+                return item
+            if not isinstance(meta, dict) or meta.get("command_id"):
+                continue
+            text = str(item.get("text") or item.get("payload", {}).get("text") or "").strip()
+            if text == cmd["prompt"].strip():
+                candidates.append(item)
+        if not candidates:
+            return None
+        bound = self.store.previous_prompt_messages(cmd)
+        matches = [item for item in candidates if str(item.get("id")) not in bound]
+        if len(matches) > 1 or (matches and not matches[0].get("id")):
+            raise ValueError("Ambiguous session history for command")
+        return matches[0] if matches else None
+
     def _reconcile_uncertain_command(self, task: dict, cmd: dict) -> dict:
         """Reconcile an uncertain transport timeout against session history before retrying."""
         cmd_id = cmd["command_id"]
         session_id = task["opencode_session_id"]
         try:
             raw = self.actor_client.list_session_messages(task["actor_name"], session_id, timeout=15.0)
+            self.store.upsert_messages(task["task_id"], _extract_messages(raw))
+            found = self._find_delivered_user_message(raw, cmd)
         except Exception as exc:
-            # Session history unreachable too -> surface unresolved delivery to the operator!
             updated = self.store.update_command(
                 cmd_id,
                 delivery_state="unresolved",
@@ -233,8 +221,6 @@ class TaskCoordinator:
             )
             return updated
 
-        self.store.upsert_messages(task["task_id"], _extract_messages(raw))
-        found = _find_delivered_user_message(raw, cmd_id, cmd["prompt"])
         if found is not None:
             return self.store.update_command(
                 cmd_id,
@@ -282,30 +268,23 @@ class TaskCoordinator:
             try:
                 task = self.store.get_task(task_id)
                 if cmd["kind"] == "interrupt":
-                    self.trigger_interrupt(task_id, cmd["command_id"])
+                    # Its target settled before the stop could be confirmed. Never stop a later turn.
+                    self.store.update_command(
+                        cmd["command_id"], delivery_state="failed", completion_state="failed",
+                        error_detail="Interrupt unconfirmed before target turn ended",
+                    )
                     continue
 
                 task = self._ensure_task_bootstrapped(task)
                 session_id = task["opencode_session_id"]
 
-                # Clear any stale interrupt flag from an earlier turn before delivering this command
-                with self._workers_lock:
-                    int_ev = self._interrupt_events.setdefault(task_id, threading.Event())
-                    int_ev.clear()
-
                 if cmd["delivery_state"] == "uncertain":
                     cmd = self._reconcile_uncertain_command(task, cmd)
                     if cmd["delivery_state"] != "delivered":
-                        return
+                        continue
                 elif cmd["delivery_state"] == "queued":
                     if cmd["kind"] == "correction":
                         self.reviews.check_head(task, self.store.review_for_command(cmd["command_id"])["head_sha"])
-                    if cmd["kind"] == "interrupt_and_send":
-                        try:
-                            self.actor_client.interrupt_session(task["actor_name"], session_id)
-                        except Exception:
-                            pass
-
                     self.store.update_command(cmd["command_id"], delivery_state="delivering")
                     self.store.update_task(task_id, status="running", attention_state="none")
                     try:
@@ -326,7 +305,7 @@ class TaskCoordinator:
                         )
                         cmd = self._reconcile_uncertain_command(task, self.store.get_command(cmd["command_id"]))
                         if cmd["delivery_state"] != "delivered":
-                            return
+                            continue
                     except Exception as exc:
                         self.store.update_command(
                             cmd["command_id"],
@@ -359,24 +338,33 @@ class TaskCoordinator:
         user_msg_id = cmd.get("opencode_message_id") or ""
         deadline = time.monotonic() + self.turn_timeout_s
 
-        with self._workers_lock:
-            int_ev = self._interrupt_events.setdefault(task_id, threading.Event())
-
         while not self._stop_all.is_set() and time.monotonic() < deadline:
-            if int_ev.is_set():
-                self.store.update_command(
-                    cmd["command_id"],
-                    completion_state="interrupted",
-                    error_detail="interrupted by operator",
-                )
-                self.store.update_task(task_id, status="idle")
-                return
+            stop = self.store.claim_interrupt(cmd["command_id"])
+            if stop:
+                # Session-level interrupt must finish before this worker can send another prompt.
+                try:
+                    self.actor_client.interrupt_session(task["actor_name"], session_id)
+                except Exception as exc:
+                    self.store.update_command(
+                        stop["command_id"], delivery_state="failed", completion_state="failed",
+                        error_detail=f"Interrupt unconfirmed: {exc}",
+                    )
+                else:
+                    if stop["kind"] == "interrupt":
+                        self.store.update_command(
+                            stop["command_id"], delivery_state="delivered", completion_state="completed"
+                        )
+                    self.store.update_command(
+                        cmd["command_id"], completion_state="interrupted", error_detail="interrupted by operator"
+                    )
+                    self.store.update_task(task_id, status="idle", attention_state="none")
+                    return
 
             try:
                 raw = self.actor_client.list_session_messages(task["actor_name"], session_id, timeout=15.0)
                 self.store.upsert_messages(task_id, _extract_messages(raw))
                 if not user_msg_id:
-                    found = _find_delivered_user_message(raw, cmd["command_id"], cmd["prompt"])
+                    found = self._find_delivered_user_message(raw, cmd)
                     if found:
                         user_msg_id = str(found["id"])
                         self.store.update_command(cmd["command_id"], opencode_message_id=user_msg_id)

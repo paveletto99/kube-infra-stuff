@@ -70,6 +70,8 @@
       grid-column: 1 / -1; justify-content: center; flex-wrap: nowrap; min-height: 40px; padding: 8px 24px;
       background: oklch(24% .0479 292); color: var(--taste-info); text-align: center; overflow-wrap: anywhere;
     }
+    .health .row { justify-content: center; gap: 4px 16px; }
+    #health-status { text-wrap: balance; }
     .brand, .toolbar { padding: 0 12px; min-height: 54px; border-bottom: 1px solid var(--taste-line); }
     .brand, nav { border-right: 1px solid var(--taste-line); }
     .brand svg { width: 32px; height: 32px; color: var(--taste-accent); background: var(--taste-accent-ground); }
@@ -173,7 +175,12 @@
 <body>
   <div class="health row" role="status">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1M7 4v2h2V4zm0 3v5h2V7z"/></svg>
-    <span id="health-status">Connecting to orchestrator…</span>
+    <div class="row">
+      <span id="health-status">Connecting to orchestrator…</span>
+      <span id="review-queue"></span>
+      <span id="oldest-review"></span>
+      <span id="unresolved-commands"></span>
+    </div>
   </div>
   <div class="brand row">
     <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M13 5h6v6h-6zM5 21h6v6H5zm16 0h6v6h-6zM15 11h2v4h8v6h-2v-4H9v4H7v-6h8z"/></svg>
@@ -231,7 +238,7 @@
         <button type="button" class="primary" id="queue" disabled>Queue follow-up</button>
         <button type="button" id="interrupt-send" disabled>Interrupt &amp; send</button>
         <output id="action-status"></output>
-        <button type="button" id="stop-turn" class="danger">Stop active turn</button>
+        <button type="button" id="stop-turn" class="danger" disabled>Stop active turn</button>
       </div>
     </section>
   </main>
@@ -313,6 +320,8 @@
     const promptInput = document.getElementById('prompt-input');
     const queueButton = document.getElementById('queue');
     const interruptSendButton = document.getElementById('interrupt-send');
+    const stopButton = document.getElementById('stop-turn');
+    let activeCommandId = null;
     const taskDialog = document.getElementById('new-task-modal');
     const reviewButton = document.getElementById('review-task');
     const reviewDialog = document.getElementById('review-dialog');
@@ -388,7 +397,7 @@
     promptInput.addEventListener('input', updateFollowupButtons);
     queueButton.addEventListener('click', () => sendFollowup('queue'));
     interruptSendButton.addEventListener('click', () => sendFollowup('interrupt_and_send'));
-    document.getElementById('stop-turn').addEventListener('click', interruptActive);
+    stopButton.addEventListener('click', interruptActive);
     document.getElementById('cancel-review').addEventListener('click', () => reviewDialog.close());
     reviewHistory.addEventListener('click', event => {
       if (event.target.dataset.task) selectTask(event.target.dataset.task);
@@ -463,7 +472,7 @@
 
     function taskState(task) {
       const states = [task.status];
-      if (task.attention_state === 'unresolved_delivery') states[0] = task.attention_state;
+      if (task.attention_state === 'unresolved_delivery') states[0] = 'unresolved';
       else if (task.attention_state && task.attention_state !== 'none' && task.attention_state !== task.status) {
         states.push(task.attention_state);
       }
@@ -474,14 +483,31 @@
 
     async function refreshHealth() {
       const health = document.getElementById('health-status');
-      let status;
+      let h;
       try {
-        const h = await fetch('/healthz').then(r => r.json());
-        status = `${h.pod} · Boots: ${h.boot_count} · Workers: ${h.active_workers} · Gitea ${h.gitea_reachable ? 'online' : 'offline'}`;
+        const response = await fetch('/healthz');
+        if (response.ok) h = await response.json();
       } catch {
-        status = 'Disconnected — reconnecting…';
+        h = null;
       }
+      const status = h
+        ? `${h.pod} · Boots: ${h.boot_count} · Workers: ${h.active_workers} · Gitea ${h.gitea_reachable ? 'online' : 'offline'}`
+        : 'Disconnected — reconnecting…';
       if (health.textContent !== status) health.textContent = status;
+      const seconds = h?.oldest_pending_review_seconds;
+      const age = seconds == null ? '—' : seconds < 60 ? '<1m' : seconds < 3600
+        ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+      const unresolved = document.getElementById('unresolved-commands');
+      unresolved.classList.toggle('unresolved', h?.unresolved_commands > 0);
+      const metrics = [
+        [document.getElementById('review-queue'), `Reviews queued: ${h?.review_queue_depth}`],
+        [document.getElementById('oldest-review'), `Oldest pending: ${age}`],
+        [unresolved, `Unresolved commands: ${h?.unresolved_commands}`],
+      ];
+      for (const [element, value] of metrics) {
+        const text = h ? value : '';
+        if (element.textContent !== text) element.textContent = text;
+      }
     }
 
     async function refreshSidebar() {
@@ -576,6 +602,9 @@
       if (!resp.ok) return;
       const { task, commands, messages, reviews = [], pr_reviews = [], max_corrections = 0 } = await resp.json();
       if (task.task_id !== selectedTaskId) return;
+      activeCommandId = commands.find(c => c.delivery_state === 'delivering' ||
+        (c.delivery_state === 'delivered' && c.completion_state === 'running'))?.command_id;
+      updateFollowupButtons();
       renderReviews(task, reviews, max_corrections);
       publishButton.hidden = task.profile !== 'coder' || task.target_repo !== 'orders-api' ||
         task.status !== 'ready_for_review' || !task.head_sha || Boolean(task.pr_number);
@@ -593,8 +622,9 @@
         ? ` · <a href="${esc(task.pr_url)}" target="_blank" rel="noreferrer">PR #${esc(task.pr_number)}</a>`
         : '';
       const testResult = task.last_test_status === 'unknown' ? 'Not run' : task.last_test_summary || task.last_test_status;
-      const reconcileBtn = task.attention_state === 'unresolved_delivery'
-        ? '<button type="button" id="reconcile">Reconcile delivery</button>'
+      const unresolved = commands.find(c => c.completion_state === 'unresolved');
+      const reconcileBtn = unresolved
+        ? `<button type="button" id="reconcile">${unresolved.delivery_state === 'delivered' ? 'Resume polling' : 'Reconcile delivery'}</button>`
         : '';
 
       document.getElementById('task-name').textContent = `Task ${task.task_id}`;
@@ -642,6 +672,7 @@
         navToggle.focus();
       }
       if (selectedTaskId !== taskId) {
+        activeCommandId = null;
         document.getElementById('task-name').textContent = `Task ${taskId}`;
         renderSection(taskMeta, 'Loading task…');
         reviewButton.hidden = true;
@@ -661,7 +692,8 @@
     function updateFollowupButtons() {
       const empty = !promptInput.value.trim();
       queueButton.disabled = empty;
-      interruptSendButton.disabled = empty;
+      interruptSendButton.disabled = empty || !activeCommandId;
+      stopButton.disabled = !activeCommandId;
     }
 
     async function sendFollowup(mode) {
@@ -671,7 +703,8 @@
       const r = await fetch(`/api/tasks/${encodeURIComponent(selectedTaskId)}/commands`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ prompt, mode }),
+        body: JSON.stringify({ prompt, mode, idempotency_key: crypto.randomUUID(),
+          interrupt_target_id: mode === 'interrupt_and_send' ? activeCommandId : undefined }),
       });
       const data = await r.json();
       if (r.ok) {
@@ -686,15 +719,15 @@
     }
 
     async function interruptActive() {
-      if (!selectedTaskId) return;
+      if (!selectedTaskId || !activeCommandId) return;
       const r = await fetch(`/api/tasks/${encodeURIComponent(selectedTaskId)}/interrupt`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: '{}',
+        body: JSON.stringify({ interrupt_target_id: activeCommandId, idempotency_key: crypto.randomUUID() }),
       });
       const data = await r.json();
       document.getElementById('action-status').textContent =
-        r.ok ? `Interrupt sent (${data.command.command_id})` : `Error: ${data.error}`;
+        r.ok ? `Interrupt queued (${data.command.command_id})` : `Error: ${data.error}`;
       refreshSelectedTask();
     }
 

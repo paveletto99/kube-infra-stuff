@@ -8,6 +8,8 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 from orchestrator.app import OrchestratorApp
 from orchestrator.store import OrchestratorStore
@@ -141,6 +143,10 @@ class OrchestratorTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.coord.shutdown()
+        for gate in self.fake_actors.block_gate.values():
+            gate.set()
+        for worker in list(self.coord._active_workers.values()):
+            worker.join(timeout=1)
         self._tmp.cleanup()
 
     def _wait_cmd(self, command_id: str, target_states: tuple[str, ...], timeout: float = 4.0) -> dict:
@@ -264,16 +270,140 @@ class OrchestratorTests(unittest.TestCase):
             time.sleep(0.03)
 
         # Operator explicitly interrupts and sends a new instruction
-        gate_a.set()
-        c2 = self.store.enqueue_command(t_a["task_id"], "interrupt_and_send", "Urgent steering")
-        self.coord.trigger_interrupt(t_a["task_id"])
-        self.coord.notify_task(t_a["task_id"])
+        app = OrchestratorApp(self.store, self.coord, self.fake_gitea)
+        body = {"mode": "interrupt_and_send", "prompt": "Urgent steering", "idempotency_key": "steer:1"}
+        c2 = app.handle_send_command(t_a["task_id"], body)[1]["command"]
 
         c1_final = self._wait_cmd(c1["command_id"], ("interrupted",))
+        self._wait_cmd(c2["command_id"], ("running",))
+        replay = app.handle_send_command(t_a["task_id"], body)[1]["command"]
+        self.assertEqual(replay["command_id"], c2["command_id"])
+        gate_a.set()
         c2_final = self._wait_cmd(c2["command_id"], ("completed",))
         self.assertEqual(c1_final["completion_state"], "interrupted")
         self.assertEqual(c2_final["completion_state"], "completed")
-        self.assertIn(t_a["actor_name"], self.fake_actors.interrupted)
+        self.assertEqual(self.fake_actors.interrupted, [t_a["actor_name"]])
+        self.assertEqual(len(self.fake_actors.sent_calls), 2)
+
+    def test_stop_replay_cannot_interrupt_next_turn(self) -> None:
+        task, first = self.store.create_task("advisor", "profile", "First")
+        tid = task["task_id"]
+        app = OrchestratorApp(self.store, self.coord, self.fake_gitea)
+        self.fake_actors.block_gate[task["actor_name"]] = threading.Event()
+        self.coord.notify_task(tid)
+        self._wait_cmd(first["command_id"], ("running",))
+        body = {"idempotency_key": "stop:1"}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            stops = list(pool.map(lambda _: app.handle_interrupt(tid, body)[1]["command"], range(4)))
+        self.assertEqual(len({c["command_id"] for c in stops}), 1)
+        self.assertEqual(stops[0]["interrupt_target_id"], first["command_id"])
+        self._wait_cmd(first["command_id"], ("interrupted",))
+        second = app.handle_send_command(tid, {"prompt": "Second"})[1]["command"]
+        self._wait_cmd(second["command_id"], ("running",))
+        replay = app.handle_interrupt(tid, body)[1]["command"]
+        self.assertEqual(replay["command_id"], stops[0]["command_id"])
+        with self.assertRaisesRegex(ValueError, "Active turn changed"):
+            app.handle_interrupt(tid, {"interrupt_target_id": first["command_id"]})
+        with self.assertRaisesRegex(ValueError, "Idempotency key"):
+            app.handle_send_command(tid, {**body, "prompt": "Different"})
+        self.fake_actors.block_gate[task["actor_name"]].set()
+        self._wait_cmd(second["command_id"], ("completed",))
+        self.assertEqual(self.fake_actors.interrupted, [task["actor_name"]])
+
+    def test_unconfirmed_stop_does_not_mark_turn_interrupted_or_retry(self) -> None:
+        task, first = self.store.create_task("advisor", "profile", "First")
+        tid = task["task_id"]
+        self.fake_actors.block_gate[task["actor_name"]] = threading.Event()
+        self.coord.notify_task(tid)
+        self._wait_cmd(first["command_id"], ("running",))
+        app = OrchestratorApp(self.store, self.coord, self.fake_gitea)
+        with patch.object(self.fake_actors, "interrupt_session", side_effect=TimeoutError) as interrupt:
+            body = {"idempotency_key": "stop:2"}
+            stop = app.handle_interrupt(tid, body)[1]["command"]
+            self._wait_cmd(stop["command_id"], ("failed",))
+            app.handle_interrupt(tid, body)
+            self.fake_actors.block_gate[task["actor_name"]].set()
+            self._wait_cmd(first["command_id"], ("completed",))
+            interrupt.assert_called_once()
+
+    def test_restart_after_claiming_stop_never_repeats_session_interrupt(self) -> None:
+        task, first = self.store.create_task("advisor", "profile", "First")
+        tid = task["task_id"]
+        session = self.fake_actors.create_session(task["actor_name"], tid)
+        self.store.update_task(tid, opencode_session_id=session)
+        mid = self.fake_actors.send_prompt(task["actor_name"], session, "First", first["command_id"])
+        self.store.update_command(first["command_id"], delivery_state="delivered", completion_state="running",
+                                  opencode_message_id=mid)
+        stop = self.store.enqueue_command(tid, "interrupt", "interrupt active turn", "stop:crash")
+        self.assertEqual(self.store.claim_interrupt(first["command_id"])["command_id"], stop["command_id"])
+        self.fake_actors.interrupt_session(task["actor_name"], session)
+        second = self.store.enqueue_command(tid, "followup", "Second")
+        store = OrchestratorStore(self.db_path, REGISTRY_PATH)
+        self.assertEqual(store.reconcile_after_restart(), [tid])
+        TaskCoordinator(store, self.fake_actors, self.fake_gitea)._run_task_loop(tid)
+        self.assertEqual(self.fake_actors.interrupted, [task["actor_name"]])
+        self.assertEqual(store.get_command(stop["command_id"])["completion_state"], "failed")
+        self.assertEqual(store.get_command(second["command_id"])["completion_state"], "completed")
+
+    def test_earlier_unbound_message_cannot_confirm_repeated_prompt(self) -> None:
+        task, first = self.store.create_task("advisor", "profile", "Repeat")
+        tid = task["task_id"]
+        self.coord._run_task_loop(tid)
+        session = self.store.get_task(tid)["opencode_session_id"]
+        self.fake_actors.sessions[session][-1].pop("metadata")
+        self.store.update_command(first["command_id"], opencode_message_id=None, completion_state="interrupted")
+        second = self.store.enqueue_command(tid, "followup", "Repeat")
+        self.fake_actors.timeout_once_not_delivered.add(second["command_id"])
+        self.coord._run_task_loop(tid)
+        self.assertEqual(self.store.get_command(second["command_id"])["completion_state"], "unresolved")
+        self.assertEqual(len(self.fake_actors.sent_calls), 2)
+
+    def test_repeated_text_cannot_reuse_an_earlier_turn(self) -> None:
+        for metadata in (True, False):
+            with self.subTest(metadata=metadata):
+                task, first = self.store.create_task("advisor", "profile", "Repeat")
+                tid = task["task_id"]
+                self.coord._run_task_loop(tid)
+                if not metadata:
+                    session = self.store.get_task(tid)["opencode_session_id"]
+                    self.fake_actors.sessions[session][-1].pop("metadata")
+                second = self.store.enqueue_command(tid, "followup", "Repeat")
+                self.fake_actors.timeout_once_not_delivered.add(second["command_id"])
+                self.coord._run_task_loop(tid)
+                before, after = self.store.list_commands(tid)
+                self.assertEqual(after["completion_state"], "completed")
+                self.assertNotEqual(before["opencode_message_id"], after["opencode_message_id"])
+                self.assertEqual([cmd for actor, cmd, _ in self.fake_actors.sent_calls if actor == task["actor_name"]],
+                                 [first["command_id"], second["command_id"], second["command_id"]])
+
+    def test_unattributed_duplicate_messages_require_reconciliation(self) -> None:
+        task, cmd = self.store.create_task("advisor", "profile", "Repeat")
+        tid = task["task_id"]
+        session = self.fake_actors.create_session(task["actor_name"], tid)
+        self.store.update_task(tid, opencode_session_id=session)
+        self.store.update_command(cmd["command_id"], delivery_state="uncertain")
+        self.fake_actors.sessions[session] = [
+            {"id": message_id, "type": "user", "text": "Repeat"} for message_id in ("u2", "u1")
+        ]
+        self.coord._run_task_loop(tid)
+        self.assertEqual(self.store.get_command(cmd["command_id"])["completion_state"], "unresolved")
+        self.assertFalse(self.fake_actors.sent_calls)
+
+    def test_resume_delivered_turn_preserves_fifo_and_never_resends(self) -> None:
+        task, first = self.store.create_task("advisor", "profile", "First")
+        tid = task["task_id"]
+        next_cmd = self.store.enqueue_command(tid, "followup", "Second")
+        self.coord.turn_timeout_s = 0
+        self.coord._run_task_loop(tid)
+        app = OrchestratorApp(self.store, self.coord, self.fake_gitea)
+        self.assertEqual(app.handle_get_healthz()[1]["unresolved_commands"], 1)
+        self.assertEqual(self.store.get_command(next_cmd["command_id"])["delivery_state"], "queued")
+        self.coord.turn_timeout_s = 5
+        self.assertEqual(app.handle_reconcile(tid)[1]["requeued_for_reconcile"], 1)
+        self._wait_cmd(next_cmd["command_id"], ("completed",))
+        self.assertEqual(app.handle_get_healthz()[1]["unresolved_commands"], 0)
+        self.assertEqual([c[1] for c in self.fake_actors.sent_calls], [first["command_id"], next_cmd["command_id"]])
+        self.assertIsNone(self.store.get_command(first["command_id"])["error_detail"])
 
     def test_transport_timeout_reconciles_without_duplicate_send(self) -> None:
         t1, c1 = self.store.create_task("coder-01", "prof0000", "First turn", target_repo="orders-api", base_commit="base0000")

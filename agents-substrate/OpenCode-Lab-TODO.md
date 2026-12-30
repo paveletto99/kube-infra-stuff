@@ -2,7 +2,7 @@
 
 **Demo goal.** From Debian on WSL2, supervise ten named OpenCode coders working against one Gitea repository. Send a follow-up to an individual bot from a dashboard or Telegram. One independent reviewer posts a first pass on each PR. The operator works through the reviewed changes in Gitea and makes the merge decisions.
 
-**Status.** Phases 1–3 and [independent reviewer delegation](./docs/reviewer-corrections.md) have been verified on `opencode-lab`. The [worker pool](./manifests/40-opencode-workerpool.yaml) reached 10/10 ready. [Phase 4 live evidence and operating instructions](./docs/gitea-pr-review.md) cover PR publication, review and correction. The human merge checkpoint, Telegram delivery and ten-task rehearsal remain open. See [environment and limits](./docs/environment.md).
+**Status.** Phases 1–3 and [independent reviewer delegation](./docs/reviewer-corrections.md) have been verified on `opencode-lab`. The [worker pool](./manifests/40-opencode-workerpool.yaml) reached 10/10 ready. [Phase 4 live evidence and operating instructions](./docs/gitea-pr-review.md) cover PR publication, review and correction. [Phase 5A](./docs/telegram-adapter.md) passed locally against a fake Bot API. The human merge checkpoint, live Telegram delivery and ten-task rehearsal remain open. See [environment and limits](./docs/environment.md).
 
 ## Delivery plan
 
@@ -85,14 +85,14 @@ Track the existing checkboxes below as the acceptance criteria. Record the repos
 
 ## 5. Add an optional Rust Telegram adapter
 
-**5A — Command delivery.** Start after 4D. Replace the [standby workload](./manifests/30-telegram-adapter.yaml) and keep it disabled by default. First prove `/bots`, `/status` and `/tell` with a fake Telegram endpoint. Persist the cursor and reply mappings through the orchestrator's SQLite store. Test a crash between command acceptance and acknowledgment.
+**5A — Command delivery.** [Verified locally](./docs/telegram-adapter.md) while the 4D human merge remains pending. The [Rust workload](./manifests/30-telegram-adapter.yaml) defaults to zero replicas. The [loopback test](./scripts/test_telegram_adapter.py) exercises `/bots`, `/status`, `/tell`, rejection, restart after acceptance, reply mappings and duplicate delivery.
 
 **5B — Operator rehearsal.** Add `/new`, `/ask`, confirmed `/stop`, threaded replies and retryable notifications. Verify that replaying `/stop` cannot interrupt a later turn. Enable one poller only after the operator provisions the bot and allowlist. If Telegram is unavailable, continue the dashboard rehearsal and leave the two-channel checkpoint open.
 
 - [ ] After the dashboard command path works, deploy telegram-adapter as a single-replica Rust Deployment alongside the orchestrator. Use Tokio, teloxide and an HTTP client. Enable or disable it with a deployment setting; the dashboard and PR workflow should operate independently.
 - [ ] Register one Telegram bot with BotFather. Provide its token to the adapter through a Kubernetes Secret. Permit outbound HTTPS to Telegram and authenticated calls to the orchestrator's internal service. Give the adapter its own credential scoped to the operator commands. Model and Gitea credentials stay with the components that use them.
 - [ ] Start with one operator in a private chat. Allowlist numeric Telegram user and chat IDs and map them to an orchestrator operator ID. The operator starts the conversation once. Do not put tokens in source control, logs or Telegram replies.
-- [ ] Use getUpdates long polling. Run one active poller for the token and check for a previously registered webhook at setup. This works on a WSL laptop with outbound internet and needs no public ingress. A laptop offline for more than Telegram's update retention can miss commands; the dashboard remains the durable place to verify accepted work.
+- [x] Use getUpdates long polling with one consumer per token and check for a previously registered webhook at setup. Verified against the fake Bot API. A laptop offline for more than Telegram's update retention can miss commands; the dashboard remains the durable place to verify accepted work.
 - [ ] Provide these commands and show concise replies identifying the target. The names below are the proposed lab interface.
 
 | Operator message | Expected behavior |
@@ -105,7 +105,7 @@ Track the existing checkboxes below as the acceptance criteria. Record the repos
 | /stop T-004 | Confirm the specific task, then interrupt its active turn. Preserve its checkout and conversation. |
 
 - [ ] Make addressing explicit: reject unknown or ambiguous task IDs. Associate replies to bot questions with (chat ID, Telegram message ID, task ID); a reply to an old thread must still target its original task. On an ambiguous free-text message, show the available targets.
-- [ ] Generate an idempotency key from the Telegram bot identity and update_id. Have the orchestrator persist the command and key together. Advance the polling offset only after durable acceptance or intentional rejection. On restart, resume from the persisted cursor and return the prior command ID for a replay. Verify the polling library's acknowledgment behavior before choosing its high-level dispatcher.
+- [x] Generate an idempotency key from the Telegram bot identity and update_id. Have the orchestrator persist the command and key together. Advance the polling offset only after durable acceptance or intentional rejection. On restart, resume from the persisted cursor and return the prior command ID for a replay. Verify the polling library's acknowledgment behavior before choosing its high-level dispatcher.
 - [ ] Send concise replies and notifications for needs-input, task failure and PR-ready events. Persist pending notifications; handle rate limits and failed delivery. Show PR numbers with the reviewed commit. Include a browser link only if the operator's device can reach that URL; a phone cannot use the laptop's localhost.
 - [ ] Test both directions, an unauthorized sender, an adapter restart after acceptance, a duplicate update, Telegram being unavailable and an old reply after the coder has a new assignment. Keep approval and merge in Gitea for this demo.
 

@@ -226,7 +226,7 @@ class ReviewGateway:
         if command_id != (review["correction_command_id"] or review["review_command_id"]):
             return
         command = self.store.get_command(command_id)
-        if command["completion_state"] in ("pending", "running"):
+        if command["completion_state"] in ("pending", "running", "unresolved"):
             return
         try:
             if command["completion_state"] != "completed":

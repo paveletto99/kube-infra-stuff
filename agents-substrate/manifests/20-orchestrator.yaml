@@ -56,7 +56,7 @@ spec:
       serviceAccountName: orchestrator
       containers:
         - name: orchestrator
-          image: localhost:5000/opencode-orchestrator:v0.4.0
+          image: localhost:5000/opencode-orchestrator:v0.5.0
           imagePullPolicy: Always
           ports:
             - name: http
@@ -110,6 +110,12 @@ spec:
                   optional: true
             - name: PR_AUTO_PUBLISH
               value: "1"
+            - name: TELEGRAM_ADAPTER_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: telegram-adapter-auth
+                  key: credential
+                  optional: true
             - name: GITEA_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:

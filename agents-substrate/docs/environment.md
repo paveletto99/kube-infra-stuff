@@ -46,7 +46,7 @@ Namespace: `opencode-lab` (labeled `ate.dev/api-access=true` for Substrate API N
 |---|---|---|---|---|
 | `gitea` | Deployment (`1`, `Recreate`) | `pvc/gitea-data` (`5Gi`, `standard`) | `gitea.opencode-lab.svc.cluster.local:3000` | `http://localhost:13000` |
 | `orchestrator` | Deployment (`1`, `Recreate`) | `pvc/orchestrator-data` (`1Gi`, `standard`, SQLite `/data/orchestrator.db`) | `orchestrator.opencode-lab.svc.cluster.local:8080` | `http://localhost:18080` |
-| `telegram-adapter` | Deployment (`0` by default, optional) | None (Phase 5 will add cursor persistence / orchestrator API) | `telegram-adapter.opencode-lab.svc.cluster.local:8081` | N/A (outbound polling in Phase 5) |
+| `telegram-adapter` | Deployment (`0` by default, optional) | Cursor and reply mappings on `orchestrator-data` | None in [Phase 5A](telegram-adapter.md) | N/A (outbound polling) |
 
 Run [`../scripts/port-forward.sh`](../scripts/port-forward.sh) from Debian/WSL2 to expose Gitea (`http://localhost:13000`) and the Orchestrator dashboard (`http://localhost:18080`) to a Windows browser. Port `13000` is used instead of `3000` because `cloud-provider-kind` currently binds `0.0.0.0:3000` on this host.
 

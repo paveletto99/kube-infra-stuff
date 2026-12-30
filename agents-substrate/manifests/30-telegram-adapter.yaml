@@ -1,6 +1,5 @@
-# Optional Telegram adapter workload (distinct Deployment, disabled at 0 replicas
-# until Phase 5 deploys the Rust/teloxide poller with a BotFather token Secret).
-# Enable with: kubectl -n opencode-lab scale deploy/telegram-adapter --replicas=1
+# Outbound-only Telegram long polling. Keep disabled until the operator rehearsal.
+# One consumer per token; Recreate prevents overlapping pollers on rollout.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,59 +23,46 @@ spec:
         app.kubernetes.io/part-of: opencode-lab
     spec:
       serviceAccountName: telegram-adapter
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: telegram-adapter
-          image: python:3.13-slim
-          imagePullPolicy: IfNotPresent
-          command:
-            - python3
-            - -c
-            - |
-              import os, json
-              from http.server import BaseHTTPRequestHandler, HTTPServer
-              class H(BaseHTTPRequestHandler):
-                  def do_GET(self):
-                      body = json.dumps({"status": "standby", "orchestrator": os.environ.get("ORCHESTRATOR_URL")}).encode()
-                      self.send_response(200)
-                      self.send_header("Content-Type", "application/json")
-                      self.send_header("Content-Length", str(len(body)))
-                      self.end_headers()
-                      self.wfile.write(body)
-              HTTPServer(("0.0.0.0", 8081), H).serve_forever()
-          ports:
-            - name: http
-              containerPort: 8081
-              protocol: TCP
+          image: localhost:5000/telegram-adapter:v0.1.0
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           env:
             - name: ORCHESTRATOR_URL
               value: http://orchestrator.opencode-lab.svc.cluster.local:8080
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 2
-            periodSeconds: 5
+            - name: TELEGRAM_ADAPTER_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: telegram-adapter-auth
+                  key: credential
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: telegram-bot
+                  key: token
+            - name: TELEGRAM_USER_ID
+              valueFrom:
+                secretKeyRef:
+                  name: telegram-bot
+                  key: user-id
+            - name: TELEGRAM_CHAT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: telegram-bot
+                  key: chat-id
           resources:
             requests:
               cpu: 25m
               memory: 32Mi
             limits:
               memory: 128Mi
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: telegram-adapter
-  namespace: opencode-lab
-  labels:
-    app.kubernetes.io/name: telegram-adapter
-    app.kubernetes.io/part-of: opencode-lab
-spec:
-  type: ClusterIP
-  selector:
-    app.kubernetes.io/name: telegram-adapter
-  ports:
-    - name: http
-      port: 8081
-      targetPort: http
-      protocol: TCP

@@ -236,11 +236,14 @@ class PullRequestInbox:
         )
         self.wake.set()
 
-    def _route_mention(self, delivery: dict, tasks: dict) -> None:
+    def _route_mention(self, delivery: dict, tasks: dict, pending_publishers: set[str]) -> None:
         task = tasks.get(delivery["pr_number"])
-        if task and delivery["mention"]:
+        if delivery["mention"]:
             target, _, instruction = delivery["mention"].strip().partition(" ")
-            if target == f"@{task['bot_id']}" and instruction.strip():
+            # Gitea can accept a PR and its comments before we recover the PR number.
+            if not task and target in pending_publishers and instruction.strip():
+                return
+            if task and target == f"@{task['bot_id']}" and instruction.strip():
                 pr = self.git.get_pull(REPO, task["pr_number"])
                 self._check_pull(task, pr)
                 if pr["state"] == "open" and task["opencode_session_id"]:
@@ -276,7 +279,7 @@ class PullRequestInbox:
         if revision["status"] != "reviewing":
             return revision["status"]
         cmd = self.store.get_command(revision["review_command_id"])
-        if cmd["completion_state"] in ("pending", "running"):
+        if cmd["completion_state"] in ("pending", "running", "unresolved"):
             return "reviewing"
         session = self.store.get_task(cmd["task_id"])["opencode_session_id"]
         try:
@@ -399,8 +402,12 @@ class PullRequestInbox:
     def sync(self) -> None:
         """Reconcile authoritative PR heads on boot, after deliveries and on a periodic sweep."""
         with self.lock:
+            reviewer = self.store.resume_timed_out_reviewer()
+            if reviewer:
+                self.notify(reviewer)
             deliveries = self.store.pending_gitea_deliveries()
             tracked = {}
+            pending_publishers = set()
             for task in reversed(self.store.list_tasks()):
                 if (
                     task["target_repo"] != REPO
@@ -417,6 +424,7 @@ class PullRequestInbox:
                             task["task_id"], task["publish_head"], task["exercise_id"]
                         )
                         tracked[published["pr_number"]] = published
+                        continue
                 except ValueError as exc:
                     self.store.update_task(task["task_id"], pr_error=str(exc))
                 except REMOTE_ERRORS:
@@ -425,9 +433,11 @@ class PullRequestInbox:
                         pr_error="Gitea reconciliation pending; will retry.",
                     )
                     logger.warning("PR reconciliation deferred for %s", task["task_id"])
+                if not task["pr_number"] and task["publish_head"]:
+                    pending_publishers.add(f"@{task['bot_id']}")
             for delivery in deliveries:
                 try:
-                    self._route_mention(delivery, tracked)
+                    self._route_mention(delivery, tracked, pending_publishers)
                 except (ValueError, *REMOTE_ERRORS):
                     logger.warning(
                         "Gitea comment reconciliation deferred for %s",

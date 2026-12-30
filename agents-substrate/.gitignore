@@ -7,3 +7,6 @@ opencode.jsonc
 .cache/
 bin/
 *.kubeconfig
+__pycache__/
+*.pyc
+!telegram-adapter/Cargo.lock
