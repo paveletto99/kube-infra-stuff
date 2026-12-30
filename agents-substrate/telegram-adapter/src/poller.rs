@@ -8,17 +8,48 @@ use teloxide_core::{
     requests::Requester,
     types::{AllowedUpdate, ChatId, Update, UpdateKind, UserId},
 };
+use tokio::time::Instant;
 
 #[derive(Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Operation<'a> {
-    Cursor,
+    Inbox,
     Ignore,
     Help,
     Bots,
-    Status { task_id: &'a str },
-    Tell { task_id: &'a str, prompt: &'a str },
-    Ack { message_id: i32 },
+    Targets,
+    Status {
+        task_id: &'a str,
+    },
+    Tell {
+        task_id: &'a str,
+        prompt: &'a str,
+    },
+    New {
+        coder: &'a str,
+        repo: &'a str,
+        prompt: &'a str,
+    },
+    Ask {
+        prompt: &'a str,
+    },
+    Stop {
+        task_id: &'a str,
+    },
+    Confirm {
+        code: &'a str,
+    },
+    ThreadReply {
+        message_id: i32,
+        prompt: &'a str,
+    },
+    Ack {
+        message_id: i32,
+    },
+    AckNotification {
+        id: u64,
+        message_id: i32,
+    },
 }
 
 #[derive(Serialize)]
@@ -36,6 +67,14 @@ struct TelegramRequest<'a> {
 struct Cursor {
     next_offset: i32,
     pending: Option<PendingReply>,
+    notification: Option<Notification>,
+}
+
+#[derive(Deserialize)]
+struct Notification {
+    id: u64,
+    chat_id: ChatId,
+    reply: String,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +92,17 @@ struct Poller {
     client: Client,
     endpoint: Url,
     credential: String,
+    notification_retry_at: Instant,
+    notification_backoff: u64,
+}
+
+fn split_argument(text: &str) -> (&str, &str) {
+    let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (first, rest.trim())
+}
+
+fn is_instruction(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= 4096
 }
 
 fn parse_command(text: &str) -> Operation<'_> {
@@ -60,28 +110,54 @@ fn parse_command(text: &str) -> Operation<'_> {
     if text == "/bots" {
         return Operation::Bots;
     }
-    let Some((command, args)) = text.split_once(char::is_whitespace) else {
-        return Operation::Help;
-    };
-    let args = args.trim();
-    let (task_id, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    let (command, args) = split_argument(text);
+    let (task_id, prompt) = split_argument(args);
+    match command {
+        "/ask" if task_id == "advisor" && is_instruction(prompt) => {
+            return Operation::Ask { prompt };
+        }
+        "/new" => {
+            let (repo, prompt) = split_argument(prompt);
+            return if !task_id.is_empty() && !repo.is_empty() && is_instruction(prompt) {
+                Operation::New {
+                    coder: task_id,
+                    repo,
+                    prompt,
+                }
+            } else {
+                Operation::Help
+            };
+        }
+        "/confirm"
+            if args.len() == 16
+                && args
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            return Operation::Confirm { code: args };
+        }
+        _ => {}
+    }
     let Some(digits) = task_id.strip_prefix("T-") else {
         return Operation::Help;
     };
     if !(3..=16).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Operation::Help;
     }
-    let prompt = rest.trim();
     match command {
         "/status" if prompt.is_empty() => Operation::Status { task_id },
-        "/tell" if !prompt.is_empty() && prompt.chars().count() <= 4096 => {
-            Operation::Tell { task_id, prompt }
-        }
+        "/stop" if prompt.is_empty() => Operation::Stop { task_id },
+        "/tell" if is_instruction(prompt) => Operation::Tell { task_id, prompt },
         _ => Operation::Help,
     }
 }
 
-fn operator_message(update: &Update, operator: UserId, chat: ChatId) -> Operation<'_> {
+fn operator_message(
+    update: &Update,
+    bot_id: UserId,
+    operator: UserId,
+    chat: ChatId,
+) -> Operation<'_> {
     let UpdateKind::Message(message) = &update.kind else {
         return Operation::Ignore;
     };
@@ -97,7 +173,27 @@ fn operator_message(update: &Update, operator: UserId, chat: ChatId) -> Operatio
     {
         return Operation::Ignore;
     }
-    message.text().map(parse_command).unwrap_or(Operation::Help)
+    let Some(text) = message.text().map(str::trim) else {
+        return Operation::Help;
+    };
+    if text.starts_with('/') {
+        return parse_command(text);
+    }
+    if let Some(parent) = message.reply_to_message()
+        && parent
+            .from
+            .as_ref()
+            .is_some_and(|user| user.is_bot && user.id == bot_id)
+        && parent.chat.id == chat
+        && parent.id.0 > 0
+        && is_instruction(text)
+    {
+        return Operation::ThreadReply {
+            message_id: parent.id.0,
+            prompt: text,
+        };
+    }
+    Operation::Targets
 }
 
 // Never format a transport error: Telegram embeds the bot token in request URLs.
@@ -124,7 +220,7 @@ impl Poller {
         update_id: Option<u32>,
     ) -> Result<Cursor, DeliveryError> {
         let chat_id = match operation {
-            Operation::Cursor | Operation::Ignore => None,
+            Operation::Ignore => None,
             _ => Some(self.chat),
         };
         let request = TelegramRequest {
@@ -155,39 +251,75 @@ impl Poller {
         Ok(cursor)
     }
 
-    async fn poll_once(&self) -> Result<(), DeliveryError> {
+    async fn send_reply(&self, chat_id: ChatId, text: String) -> Result<i32, DeliveryError> {
+        if chat_id != self.chat {
+            return Err(DeliveryError::UnexpectedChat);
+        }
+        let sent = self.bot.send_message(self.chat, text).await?;
+        if sent.chat.id != self.chat || !sent.chat.is_private() || sent.id.0 <= 0 {
+            return Err(DeliveryError::UnexpectedChat);
+        }
+        Ok(sent.id.0)
+    }
+
+    async fn deliver_notification(&self, notice: Notification) -> Result<(), DeliveryError> {
+        let message_id = self.send_reply(notice.chat_id, notice.reply).await?;
+        self.request(
+            Operation::AckNotification {
+                id: notice.id,
+                message_id,
+            },
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn poll_once(&mut self) -> Result<(), DeliveryError> {
         // A higher getUpdates offset confirms all earlier updates. Only SQLite chooses it.
-        let mut cursor = self.request(Operation::Cursor, None).await?;
+        let mut cursor = self.request(Operation::Inbox, None).await?;
         if cursor.pending.is_none() {
+            let mut timeout = 25;
+            if let Some(notice) = cursor.notification.take()
+                && Instant::now() >= self.notification_retry_at
+            {
+                match self.deliver_notification(notice).await {
+                    Ok(()) => {
+                        self.notification_backoff = 1;
+                        timeout = 1;
+                    }
+                    Err(DeliveryError::UnexpectedChat) => {
+                        return Err(DeliveryError::UnexpectedChat);
+                    }
+                    Err(error) => {
+                        let mut delay = Duration::from_secs(self.notification_backoff);
+                        if let DeliveryError::RateLimited(wait) = error {
+                            delay = delay.max(wait);
+                        }
+                        self.notification_retry_at = Instant::now() + delay;
+                        self.notification_backoff = (self.notification_backoff * 2).min(60);
+                        eprintln!("Telegram notification pending; will retry");
+                    }
+                }
+            }
             let updates = self
                 .bot
                 .get_updates()
                 .offset(cursor.next_offset)
                 .limit(1)
-                .timeout(25)
+                .timeout(timeout)
                 .allowed_updates([AllowedUpdate::Message])
                 .await?;
             let Some(update) = updates.first() else {
                 return Ok(());
             };
-            let operation = operator_message(update, self.operator, self.chat);
+            let operation = operator_message(update, self.bot_id, self.operator, self.chat);
             cursor = self.request(operation, Some(update.id.0)).await?;
         }
         if let Some(pending) = cursor.pending {
-            if pending.chat_id != self.chat {
-                return Err(DeliveryError::UnexpectedChat);
-            }
-            let sent = self.bot.send_message(self.chat, pending.reply).await?;
-            if sent.chat.id != self.chat || !sent.chat.is_private() || sent.id.0 <= 0 {
-                return Err(DeliveryError::UnexpectedChat);
-            }
-            self.request(
-                Operation::Ack {
-                    message_id: sent.id.0,
-                },
-                Some(pending.update_id),
-            )
-            .await?;
+            let message_id = self.send_reply(pending.chat_id, pending.reply).await?;
+            self.request(Operation::Ack { message_id }, Some(pending.update_id))
+                .await?;
         }
         Ok(())
     }
@@ -250,7 +382,7 @@ pub async fn run() -> Result<(), &'static str> {
         .await
         .map_err(|_| "bot identity check failed")?
         .id;
-    let poller = Poller {
+    let mut poller = Poller {
         bot,
         bot_id,
         operator,
@@ -258,6 +390,8 @@ pub async fn run() -> Result<(), &'static str> {
         client,
         endpoint,
         credential,
+        notification_retry_at: Instant::now(),
+        notification_backoff: 1,
     };
     let mut backoff = 1;
     loop {
@@ -306,7 +440,6 @@ mod tests {
             "/tell T-004",
             "/tell coder-01 text",
             "/tell T-4 text",
-            "/stop T-004",
             "/new coder-01",
             "plain text",
             "/tell@other T-004 hi",

@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: telegram-adapter
-          image: localhost:5000/telegram-adapter:v0.1.0
+          image: localhost:5000/telegram-adapter:v0.2.0
           imagePullPolicy: Always
           securityContext:
             allowPrivilegeEscalation: false

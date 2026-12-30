@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import pathlib
+import secrets
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -26,6 +27,16 @@ class BotSpec:
     git_name: str
     git_email: str
     requires_repo: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class TelegramAssignment:
+    bot_id: str
+    profile_commit: str
+    prompt: str
+    target_repo: str | None = None
+    base_commit: str | None = None
+    exercise_id: str | None = None
 
 
 def load_bot_specs(registry_path: pathlib.Path) -> dict[str, BotSpec]:
@@ -168,6 +179,43 @@ class OrchestratorStore:
                     task_id TEXT NOT NULL REFERENCES tasks(task_id),
                     PRIMARY KEY(bot_id, chat_id, message_id)
                 );
+                CREATE TABLE IF NOT EXISTS telegram_operators (
+                    bot_id INTEGER PRIMARY KEY,
+                    chat_id INTEGER NOT NULL,
+                    advisor_task_id TEXT REFERENCES tasks(task_id)
+                );
+                CREATE TABLE IF NOT EXISTS telegram_stop_confirmations (
+                    bot_id INTEGER NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    code TEXT NOT NULL,
+                    task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                    target_id TEXT NOT NULL REFERENCES commands(command_id),
+                    expires_at INTEGER NOT NULL,
+                    PRIMARY KEY(bot_id,chat_id)
+                );
+                CREATE TABLE IF NOT EXISTS telegram_notifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    bot_id INTEGER NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                    event_key TEXT,
+                    reply TEXT NOT NULL,
+                    message_id INTEGER,
+                    UNIQUE(bot_id,chat_id,event_key)
+                );
+                CREATE INDEX IF NOT EXISTS telegram_pending_notifications
+                    ON telegram_notifications(bot_id,chat_id,id) WHERE message_id IS NULL;
+                CREATE TRIGGER IF NOT EXISTS telegram_task_attention
+                AFTER UPDATE OF status,attention_state ON tasks
+                WHEN (NEW.status='failed' AND OLD.status<>'failed')
+                  OR (NEW.status<>'failed' AND NEW.attention_state='needs_input'
+                      AND OLD.attention_state<>'needs_input')
+                BEGIN
+                    INSERT INTO telegram_notifications(bot_id,chat_id,task_id,reply)
+                    SELECT bot_id,chat_id,NEW.task_id,NEW.task_id || ' · ' || NEW.bot_id || ' · ' ||
+                        CASE WHEN NEW.status='failed' THEN 'Task failed' ELSE 'Needs input' END
+                    FROM telegram_operators;
+                END;
 
                 CREATE TABLE IF NOT EXISTS correction_reviews (
                     coder_task_id TEXT NOT NULL REFERENCES tasks(task_id),
@@ -337,38 +385,41 @@ class OrchestratorStore:
                     ).fetchone()
                     return dict(existing_task), dict(existing_cmd)
 
-            task = self._insert_task_locked(
+            task, cmd = self._insert_assignment_locked(
                 conn, bot, profile_commit, title or prompt.strip().splitlines()[0],
-                target_repo, base_commit, now, promoted_from_task_id,
-            )
-            task_id = task["task_id"]
-            if exercise_id:
-                conn.execute("UPDATE tasks SET exercise_id = ? WHERE task_id = ?", (exercise_id, task_id))
-                task["exercise_id"] = exercise_id
-                prompt = (
-                    f"Assigned TASKS.md exercise: {exercise_id}. Keep branch {task['branch']}; "
-                    "its number is independent of the exercise. Push only this branch.\n" + prompt
-                )
-            cmd = self._insert_command_locked(
-                conn,
-                task_id=task_id,
-                kind="review" if review_for else "assign",
-                prompt=prompt,
-                idempotency_key=idempotency_key,
-                now=now,
+                target_repo, base_commit, now, prompt, idempotency_key,
+                promoted_from_task_id, exercise_id, kind="review" if review_for else "assign",
             )
             if review_for:
                 conn.execute(
                     """INSERT INTO correction_reviews
                        (coder_task_id, head_sha, reviewer_task_id, review_command_id, status)
                        VALUES (?, ?, ?, ?, 'reviewing')""",
-                    (review_for, base_commit, task_id, cmd["command_id"]),
+                    (review_for, base_commit, task["task_id"], cmd["command_id"]),
                 )
                 if allow_delegation:
                     conn.execute(
                         "INSERT INTO review_delegations (review_command_id) VALUES (?)", (cmd["command_id"],)
                     )
             return task, cmd
+
+    def _insert_assignment_locked(
+        self, conn: sqlite3.Connection, bot: BotSpec, profile_commit: str, title: str,
+        target_repo: str | None, base_commit: str | None, now: str, prompt: str,
+        idempotency_key: str | None, promoted_from_task_id: str | None = None,
+        exercise_id: str | None = None, *, kind: str = "assign",
+    ) -> tuple[dict, dict]:
+        task = self._insert_task_locked(
+            conn, bot, profile_commit, title, target_repo, base_commit, now, promoted_from_task_id,
+        )
+        if exercise_id:
+            conn.execute("UPDATE tasks SET exercise_id=? WHERE task_id=?", (exercise_id, task["task_id"]))
+            task["exercise_id"] = exercise_id
+            prompt = (
+                f"Assigned TASKS.md exercise: {exercise_id}. Keep branch {task['branch']}; "
+                "its number is independent of the exercise. Push only this branch.\n" + prompt
+            )
+        return task, self._insert_command_locked(conn, task["task_id"], kind, prompt, idempotency_key, now)
 
     @staticmethod
     def _insert_task_locked(
@@ -458,17 +509,21 @@ class OrchestratorStore:
                     return dict(existing)
             target = None
             if kind in ("interrupt", "interrupt_and_send"):
-                active = conn.execute(
-                    """SELECT command_id FROM commands WHERE task_id=? AND kind<>'interrupt'
-                       AND (delivery_state='delivering' OR (delivery_state='delivered' AND completion_state='running'))
-                       ORDER BY seq LIMIT 1""", (task_id,)
-                ).fetchone()
-                target = active["command_id"] if active else None
+                target = self._active_turn_id(conn, task_id)
                 if interrupt_target_id is not None and interrupt_target_id != target:
                     raise ValueError("Active turn changed; refresh the task before interrupting")
                 if kind == "interrupt" and not target:
                     raise ValueError("No active turn to interrupt")
             return self._insert_command_locked(conn, task_id, kind, prompt, idempotency_key, now, target)
+
+    @staticmethod
+    def _active_turn_id(conn: sqlite3.Connection, task_id: str | None) -> str | None:
+        row = conn.execute(
+            """SELECT command_id FROM commands WHERE task_id=? AND kind<>'interrupt'
+               AND (delivery_state='delivering' OR (delivery_state='delivered' AND completion_state='running'))
+               ORDER BY seq LIMIT 1""", (task_id,)
+        ).fetchone()
+        return row["command_id"] if row else None
 
     def claim_interrupt(self, command_id: str) -> dict | None:
         """Only the worker polling this turn may consume its stop request, once across restarts."""
@@ -505,10 +560,14 @@ class OrchestratorStore:
     def accept_telegram_update(
         self, bot_id: int, update_id: int, *, chat_id: int | None = None,
         reply: str | None = None, task_id: str | None = None, prompt: str | None = None,
+        assignment: TelegramAssignment | None = None, stop: bool = False,
+        confirmation_code: str | None = None,
     ) -> dict:
         """Commit an operator reply and optional FIFO command together, or explicitly skip an update."""
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if chat_id is not None:
+                self._check_telegram_chat(conn, bot_id, chat_id)
             cursor = self._telegram_cursor(conn, bot_id)
             key = f"telegram:{bot_id}:{update_id}"
             if update_id < cursor["next_offset"]:
@@ -524,7 +583,15 @@ class OrchestratorStore:
                 return self._telegram_cursor(conn, bot_id)
 
             command_id = None
-            if prompt is not None:
+            now = utc_now()
+            command = None
+            if stop or confirmation_code is not None:
+                task_id, reply, command = self._telegram_stop_locked(
+                    conn, bot_id, chat_id, task_id, confirmation_code, key, now,
+                )
+            elif assignment:
+                task_id, reply, command = self._telegram_assignment_locked(conn, bot_id, chat_id, assignment, key, now)
+            elif prompt is not None:
                 task = conn.execute("SELECT status FROM tasks WHERE task_id=?", (task_id,)).fetchone()
                 if not task:
                     task_id, reply = None, "Unknown task. Use /bots to list tasks."
@@ -532,10 +599,11 @@ class OrchestratorStore:
                     reply = f"{task_id} is {task['status']}. No instruction queued."
                 else:
                     command = self._insert_command_locked(
-                        conn, task_id, "followup", prompt, key, utc_now()
+                        conn, task_id, "followup", prompt, key, now,
                     )
-                    command_id = command["command_id"]
-                    reply = f"{task_id} · {command_id} · {command['delivery_state']}"
+            if command:
+                command_id = command["command_id"]
+                reply = f"{task_id} · {command_id} · {command['delivery_state']}"
             if not reply:
                 raise ValueError("Missing Telegram reply")
             conn.execute(
@@ -543,6 +611,59 @@ class OrchestratorStore:
                    WHERE bot_id=?""", (update_id, chat_id, reply, task_id, command_id, bot_id)
             )
             return self._telegram_cursor(conn, bot_id)
+
+    def _telegram_assignment_locked(
+        self, conn: sqlite3.Connection, bot_id: int, chat_id: int, spec: TelegramAssignment,
+        key: str, now: str,
+    ) -> tuple[str | None, str | None, dict | None]:
+        if spec.target_repo and spec.bot_id not in self._available_coders(conn):
+            return None, f"{spec.bot_id} has unfinished work. Use /bots to choose a coder.", None
+        if not spec.target_repo:
+            row = conn.execute(
+                "SELECT advisor_task_id FROM telegram_operators WHERE bot_id=? AND chat_id=?",
+                (bot_id, chat_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("Telegram operator is not registered")
+            if task_id := row["advisor_task_id"]:
+                return task_id, None, self._insert_command_locked(conn, task_id, "followup", spec.prompt, key, now)
+        task, command = self._insert_assignment_locked(
+            conn, self.bots[spec.bot_id], spec.profile_commit, spec.prompt.splitlines()[0],
+            spec.target_repo, spec.base_commit, now, spec.prompt, key, exercise_id=spec.exercise_id,
+        )
+        if not spec.target_repo:
+            conn.execute("UPDATE telegram_operators SET advisor_task_id=? WHERE bot_id=?", (task["task_id"], bot_id))
+        return task["task_id"], None, command
+
+    def _telegram_stop_locked(
+        self, conn: sqlite3.Connection, bot_id: int, chat_id: int, task_id: str | None,
+        code: str | None, key: str, now: str,
+    ) -> tuple[str | None, str | None, dict | None]:
+        if code is None:
+            target = self._active_turn_id(conn, task_id)
+            if not target:
+                return None, f"No active turn for {task_id}. Use /bots to list tasks.", None
+            code = secrets.token_hex(8)
+            conn.execute(
+                """INSERT INTO telegram_stop_confirmations VALUES (?,?,?,?,?,unixepoch('now')+120)
+                   ON CONFLICT(bot_id,chat_id) DO UPDATE SET code=excluded.code, task_id=excluded.task_id,
+                       target_id=excluded.target_id, expires_at=excluded.expires_at""",
+                (bot_id, chat_id, code, task_id, target),
+            )
+            return task_id, f"Stop {task_id} · {target}? Send /confirm {code} within 2 minutes.", None
+        row = conn.execute(
+            """DELETE FROM telegram_stop_confirmations
+               WHERE bot_id=? AND chat_id=? AND code=? AND expires_at>unixepoch('now')
+               RETURNING task_id,target_id""", (bot_id, chat_id, code),
+        ).fetchone()
+        if not row:
+            return None, "No matching stop confirmation. Use /stop again.", None
+        if self._active_turn_id(conn, row["task_id"]) != row["target_id"]:
+            return row["task_id"], "That turn ended. No interrupt queued.", None
+        command = self._insert_command_locked(
+            conn, row["task_id"], "interrupt", "interrupt active turn", key, now, row["target_id"],
+        )
+        return row["task_id"], None, command
 
     def acknowledge_telegram_reply(self, bot_id: int, update_id: int, chat_id: int, message_id: int) -> dict:
         """Bind the outgoing message to its original task before advancing the Telegram offset."""
@@ -572,6 +693,55 @@ class OrchestratorStore:
                 (bot_id, chat_id, message_id),
             ).fetchone()
             return row["task_id"] if row else None
+
+    def telegram_inbox(self, bot_id: int, chat_id: int) -> dict:
+        """Register one private operator and fetch the oldest unsent notification."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = self._telegram_cursor(conn, bot_id)
+            if cursor["pending"] and cursor["pending"]["chat_id"] != chat_id:
+                raise PermissionError("Pending Telegram receipt belongs to another chat")
+            conn.execute(
+                "INSERT OR IGNORE INTO telegram_operators(bot_id,chat_id) VALUES (?,?)", (bot_id, chat_id),
+            )
+            self._check_telegram_chat(conn, bot_id, chat_id)
+            notification = conn.execute(
+                """SELECT id,chat_id,reply FROM telegram_notifications
+                   WHERE bot_id=? AND chat_id=? AND message_id IS NULL ORDER BY id LIMIT 1""",
+                (bot_id, chat_id),
+            ).fetchone()
+            cursor["notification"] = dict(notification) if notification else None
+            return cursor
+
+    @staticmethod
+    def _check_telegram_chat(conn: sqlite3.Connection, bot_id: int, chat_id: int) -> None:
+        owner = conn.execute("SELECT chat_id FROM telegram_operators WHERE bot_id=?", (bot_id,)).fetchone()
+        if owner and owner["chat_id"] != chat_id:
+            raise PermissionError("Telegram bot is already bound to another operator chat")
+
+    def acknowledge_telegram_notification(self, bot_id: int, chat_id: int, notification_id: int, message_id: int) -> dict:
+        """Preserve the task mapping and acknowledge delivery together."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE telegram_notifications SET message_id=?
+                   WHERE bot_id=? AND chat_id=? AND id=? AND message_id IS NULL RETURNING task_id""",
+                (message_id, bot_id, chat_id, notification_id),
+            ).fetchone()
+            if row:
+                conn.execute(
+                    "INSERT INTO telegram_replies(bot_id,chat_id,message_id,task_id) VALUES (?,?,?,?)",
+                    (bot_id, chat_id, message_id, row["task_id"]),
+                )
+            return self._telegram_cursor(conn, bot_id)
+
+    def queue_telegram_pr_ready(self, task_id: str, pr_number: int, head: str) -> None:
+        """Record one notification per operator and ready PR revision."""
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO telegram_notifications(bot_id,chat_id,task_id,event_key,reply)
+                   SELECT bot_id,chat_id,?,?,? FROM telegram_operators""",
+                (task_id, f"ready:{task_id}:{pr_number}:{head}", f"{task_id} · PR #{pr_number} ready for human review · {head}"),
+            )
 
     def list_tasks(self) -> list[dict]:
         with self._conn() as conn:

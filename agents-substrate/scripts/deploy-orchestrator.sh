@@ -28,7 +28,7 @@ else
 fi
 
 # 2. Build and push orchestrator image to local kind-registry
-IMAGE="localhost:${KIND_REGISTRY_PORT}/opencode-orchestrator:v0.5.0"
+IMAGE="localhost:${KIND_REGISTRY_PORT}/opencode-orchestrator:v0.5.1"
 printf 'Building and pushing %s...\n' "${IMAGE}"
 docker build -f "${LAB_DIR}/orchestrator/Dockerfile" -t "${IMAGE}" "${LAB_DIR}"
 docker push "${IMAGE}"

@@ -386,6 +386,23 @@ class PullRequestTests(unittest.TestCase):
         self.assertEqual(self.store.pr_history(self.tid)[0]["review_id"], 17)
         self.assertEqual(len(self.store.list_commands(self.tid)), 1)
 
+    def test_pr_ready_notification_uses_verified_head_and_is_not_requeued(self):
+        self.store.telegram_inbox(10, 42)
+        self.publish()
+        cmd = self.review()
+        self.complete(cmd, json.dumps({"summary": "Looks good", "comments": []}))
+        with patch.object(self.git, "set_ready_label", side_effect=TimeoutError):
+            self.inbox.sync()
+        self.assertIsNone(self.store.telegram_inbox(10, 42)["notification"])
+        self.reopen()
+        self.inbox.sync()
+        notice = self.store.telegram_inbox(10, 42)["notification"]
+        self.assertIn(f"PR #7 ready for human review · {HEAD}", notice["reply"])
+        self.store.acknowledge_telegram_notification(10, 42, notice["id"], 900)
+        self.inbox.sync()
+        self.assertIsNone(self.store.telegram_inbox(10, 42)["notification"])
+        self.assertEqual(self.store.telegram_reply_task(10, 42, 900), self.tid)
+
     def test_review_and_label_events_cannot_authorize_coder_work(self):
         self.publish()
         raw = json.dumps(

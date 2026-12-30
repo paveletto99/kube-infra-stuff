@@ -396,6 +396,9 @@ class PullRequestInbox:
                 if self.git.get_pull(REPO, number)["head"]["sha"] != head:
                     self.git.set_ready_label(REPO, number, False)
                     self.wake.set()
+                    return
+            if not current.get("draft"):
+                self.store.queue_telegram_pr_ready(task["task_id"], number, head)
         if task["pr_error"]:
             self.store.update_task(task["task_id"], pr_error=None)
 

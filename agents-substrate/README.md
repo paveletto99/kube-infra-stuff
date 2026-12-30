@@ -16,7 +16,7 @@ python3 -B -m unittest discover -s orchestrator/tests
 python3 -B -m unittest lab_control.test_assignments scripts.test_recover_opencode_actors
 ```
 
-For [Phase 5A](docs/telegram-adapter.md), install Rust and Cargo as well.
+For [Phase 5](docs/telegram-adapter.md), install Rust and Cargo as well.
 The integration test builds the adapter and runs it against a fake Telegram API
 on loopback. It starts no cluster workloads.
 
@@ -49,15 +49,8 @@ on published PRs, run `python3 -B scripts/verify-phase4-checkpoint.py --watch`
 on a trusted host with Git and Docker. See the [PR workflow](docs/gitea-pr-review.md)
 for check isolation, human corrections, and integration testing.
 
-For a new lab, review the [environment and provider limits](docs/environment.md)
-and [pinned versions](versions.env) first. The provisioning scripts change the
-cluster. Start with [Kind and Cilium](scripts/bootstrap-cluster.sh) and
-[Substrate](scripts/install-substrate.sh). Apply the [namespace](manifests/00-namespace.yaml)
-and [Gitea](manifests/10-gitea.yaml) manifests, wait for Gitea, then
-[configure accounts](scripts/setup-gitea.sh) and [seed the repositories](scripts/seed-gitea-repos.sh).
-Configure the local, ignored `opencode.jsonc` before
-[building the actor pool](scripts/setup-opencode-actor.sh) and
-[deploying the orchestrator](scripts/deploy-orchestrator.sh).
+Use the [lab host runbook](docs/telegram-host-runbook.md) to provision a fresh
+lab, enable Telegram, or reach a lab on another machine over SSH.
 
 ## How work moves through the lab
 
@@ -70,9 +63,10 @@ Configure the local, ignored `opencode.jsonc` before
 - The [PR inbox](orchestrator/pr_review.py) reconciles Gitea events and reviews
   one revision at a time. A new head needs fresh checks. Read-only PR reviews and
   [operator-authorized corrections](docs/reviewer-corrections.md) are separate.
-- The optional [Telegram adapter](docs/telegram-adapter.md) supports `/bots`,
-  `/status` and `/tell` for one private chat. Its Deployment defaults to zero
-  replicas. The orchestrator owns the polling cursor and reply mappings.
+- The optional [Telegram adapter](docs/telegram-adapter.md) lets one private
+  chat start and steer assignments, stop a confirmed turn, and receive status
+  notifications. Its Deployment defaults to zero replicas. The orchestrator
+  owns the polling cursor, outgoing messages, and reply mappings.
 
 ## Monitor and recover
 

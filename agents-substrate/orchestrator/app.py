@@ -10,6 +10,7 @@ import re
 import sqlite3
 import threading
 import urllib.parse
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -250,12 +251,15 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                     0 < int(self.headers.get("Content-Length", "0")) <= 32768
                 ):
                     raise ValueError("Invalid Telegram payload")
-                cursor = telegram_request(app.store, app.coordinator.notify_task, self._read_json())
+                cursor = telegram_request(app.store, app.coordinator.notify_task, self._read_json(), app.gitea)
             except (ValueError, RecursionError):
                 self._send_json(400, {"error": "Invalid Telegram operation"})
                 return
-            except sqlite3.Error:
-                self._send_json(503, {"error": "Telegram storage unavailable"})
+            except PermissionError:
+                self._send_json(403, {"error": "Telegram operator chat mismatch"})
+                return
+            except (sqlite3.Error, OSError, HTTPException, RuntimeError, KeyError):
+                self._send_json(503, {"error": "Telegram operation temporarily unavailable"})
                 return
             self._send_json(200, cursor)
 

@@ -1,4 +1,4 @@
-# Phase 5A · Telegram command delivery
+# Phase 5 · Telegram command delivery and rehearsal
 
 The [Rust adapter](../telegram-adapter/src/poller.rs) accepts new messages from
 one allowlisted user in one private chat. Its [Deployment](../manifests/30-telegram-adapter.yaml)
@@ -9,11 +9,16 @@ defaults to zero replicas. The dashboard and PR inbox have no Telegram dependenc
 | `/bots` | Bot names, latest task IDs and states, with requests for input first |
 | `/status T-004` | Task owner, state, PR number and review evidence when available |
 | `/tell T-004 Also cover zero timeout` | Original task ID, command ID and queue state |
+| `/new coder-04 orders-api T-002: Add timeout handling` | New task and command IDs. The optional exercise prefix enables mapped PR checks. |
+| `/ask advisor Explain the retry trade-off` | Queues a question in the operator's repo-less advisor session. Read the answer in the dashboard. |
+| `/stop T-004` | Shows the active command and a `/confirm` code valid for two minutes |
 
 `/tell` queues a normal follow-up in the task's existing FIFO. Unknown or closed
-tasks receive an explanation. Unsupported commands and plain text get usage help.
-Other senders, chats, forwarded messages and edits queue no work. Creating tasks,
-stopping turns, following reply threads and proactive notifications remain in 5B.
+tasks receive an explanation. Reply to a task receipt or notification to send
+plain text back to that original task, even after a coder is reassigned. Plain
+text without a mapped reply shows current targets. Other senders, chats,
+forwarded messages and edits queue no work. A confirmation can stop only the
+command shown in the original `/stop` reply, even if replayed after restart.
 
 ## Repeat the local checkpoint
 
@@ -37,7 +42,13 @@ against `T-001` and requested offset 17. Replaying update 16 left one follow-up
 in the original actor session. The test also verified that an existing webhook
 stops startup. The [store tests](../orchestrator/tests/test_telegram.py) cover
 concurrent retries, a transaction rollback, stale acknowledgments and bot
-reassignment. No live bot, cluster deployment or human merge is part of this test.
+reassignment. The Phase 5B tests also verify that a rate-limited notification
+survives a process restart, an old reply follows the original task after
+reassignment, and replaying a confirmed stop leaves the next turn running.
+The local correction checkpoint uses simulated actor, Gitea and acceptance
+results: a correction appears in the dashboard, and exactly one ready notice
+names the corrected PR head. No live bot, cluster deployment or human merge is
+part of this test.
 
 ## Delivery and recovery
 
@@ -55,38 +66,17 @@ one update at a time with a 25-second timeout.
    `(bot_id, chat_id, message_id) → task_id` for task-specific replies and advances
    the offset in the same transaction. A lost response can cause a repeated
    Telegram receipt. Replaying the update cannot enqueue a second command.
-3. Telegram or orchestrator failures back off. A persistent send failure pauses
-   that bot's polling. Use the dashboard to check accepted commands. Telegram
+3. Needs-input, task-failure and PR-ready events are saved for the registered
+   chat. A PR-ready notice identifies the reviewed SHA; check the current PR
+   before approving. The adapter retries outgoing notices after failures
+   without blocking intake. A persistent failure to send a command receipt can
+   pause that bot's polling. Use the dashboard to check accepted commands. Telegram
    retains incoming updates for at most 24 hours; a long outage can lose messages
    that never reached the orchestrator.
 
 ## Configuration for the later live rehearsal
 
-Keep the adapter off during Phase 5A. Build the two images locally with:
-
-```sh
-docker build -t localhost:5000/telegram-adapter:v0.1.0 telegram-adapter
-docker build -t localhost:5000/opencode-orchestrator:v0.5.0 -f orchestrator/Dockerfile .
-```
-
-The orchestrator build needs `bin/kubectl-ate` from the Substrate installation.
-Both images must be available in the Kind registry before rollout. The adapter
-needs DNS, HTTPS to `api.telegram.org` and access to the internal orchestrator
-service on port 8080. It exposes no inbound port. Applying the new manifest
-does not remove a previously deployed standby Service.
-
-Provision the following Kubernetes Secrets in `opencode-lab` through the
-operator's secret-management workflow. Never commit values or paste them in logs.
-
-| Secret | Keys | Consumers |
-|---|---|---|
-| `telegram-bot` | `token`, `user-id`, `chat-id` | Adapter only; both IDs must be positive decimal integers |
-| `telegram-adapter-auth` | `credential` | Adapter and orchestrator; use an independent random bearer credential |
-
-Without the shared credential the adapter endpoint rejects requests. Once
-configured, the orchestrator restricts the dashboard and other operator routes
-to the loopback port forward. Health probes and signed Gitea hooks remain
-available. The bearer credential travels over HTTP inside the trusted local lab.
-Restart both workloads after rotating the shared credential. Use one replica
-and one consumer per token for the live test, after the operator starts the
-private conversation. Keep approval and merge in Gitea.
+Use the [lab host runbook](telegram-host-runbook.md) to provision credentials,
+roll out one poller, and verify a live correction. The dashboard and other
+operator routes are restricted to loopback once the adapter credential is
+configured. Health probes and signed Gitea hooks remain available.

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+case "${*}" in
+  ""|--credentials-only) ;;
+  *) printf 'Usage: %s [--credentials-only]\n' "$0" >&2; exit 2 ;;
+esac
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 LAB_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
@@ -73,6 +78,11 @@ ensure_user() {
 ensure_user "lab-admin" "lab-admin@opencode.lab" "User" "true" "gitea-admin-credentials" "all"
 ensure_user "coder-bot" "coder-bot@opencode.lab" "Bot" "false" "gitea-coder-credentials" "write:repository,write:issue,read:organization"
 ensure_user "reviewer-bot" "reviewer-bot@opencode.lab" "Bot" "false" "gitea-reviewer-credentials" "read:repository,write:issue,read:organization"
+
+# A fresh orchestrator cannot start until the Gitea credential Secrets exist.
+if [[ "${1:-}" == --credentials-only ]]; then
+  exit 0
+fi
 
 ADMIN_TOKEN="$(kubectl -n "${LAB_NAMESPACE}" get secret gitea-admin-credentials -o jsonpath='{.data.token}' | base64 -d)"
 
